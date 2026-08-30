@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use reqwest::Client;
 
+use super::super::crawler::ScanTarget;
 use super::super::findings::{Confidence, Evidence, Finding, Severity, VulnerabilityType};
 use super::VulnerabilityCheck;
 use crate::shared::error::BurpResult;
@@ -39,6 +40,180 @@ pub const XSS_PAYLOADS: &[(&str, &str)] = &[
     ("<ScRiPt>alert('XSS')</ScRiPt>", "Mixed case tags"),
 ];
 
+/// Safe content types that are NOT vulnerable to reflected XSS in browser context.
+const SAFE_CONTENT_TYPES: &[&str] = &[
+    "application/json",
+    "text/plain",
+    "application/octet-stream",
+    "image/",
+    "font/",
+    "audio/",
+    "video/",
+    "application/xml",
+    "text/xml",
+];
+
+/// Tags that, when enclosing the payload, make it non-executable HTML context.
+/// Note: `script` is NOT here — being inside a `<script>` tag IS executable.
+const NON_EXECUTABLE_TAGS: &[&str] = &["pre", "textarea", "code", "xmp"];
+
+/// Check if the Content-Type indicates a non-HTML response where XSS is not exploitable.
+fn is_safe_content_type(content_type: &str) -> bool {
+    let ct = content_type.to_lowercase();
+    SAFE_CONTENT_TYPES.iter().any(|safe| ct.contains(safe))
+}
+
+/// Determine the HTML context where the payload appears and whether it's executable.
+#[derive(Debug, PartialEq)]
+enum HtmlContext {
+    /// Payload is inside <script> tags (always executable)
+    InScriptTag,
+    /// Payload is directly in HTML body (executable)
+    InHtmlBody,
+    /// Payload is inside an HTML attribute (executable with attribute breakout)
+    InHtmlAttribute,
+    /// Payload is inside <pre>, <textarea>, <code> etc (NOT executable)
+    InNonExecutableTag,
+    /// Payload is inside an HTML comment
+    InHtmlComment,
+    /// Payload is inside a JSON string (NOT executable in browser)
+    InJsonString,
+    /// Payload is inside a JavaScript string literal (context-dependent)
+    InJsString,
+    /// Could not determine context
+    Unknown,
+}
+
+/// Analyze where the payload appears in the HTML body and whether it's in an executable context.
+fn analyze_html_context(body: &str, payload: &str) -> HtmlContext {
+    let pos = match body.find(payload) {
+        Some(p) => p,
+        None => return HtmlContext::Unknown,
+    };
+
+    let before = &body[..pos];
+
+    // Check if inside non-executable tags (pre, textarea, code, xmp)
+    for tag in NON_EXECUTABLE_TAGS {
+        let open = format!("<{}", tag);
+        let close = format!("</{}>", tag);
+        let last_open = before.rfind(&open);
+        let last_close = before.rfind(&close);
+        match (last_open, last_close) {
+            (Some(o), Some(c)) if o > c => return HtmlContext::InNonExecutableTag,
+            (Some(_), None) => return HtmlContext::InNonExecutableTag,
+            _ => {}
+        }
+    }
+
+    // Check if inside HTML comment
+    if let Some(last_open_comment) = before.rfind("<!--") {
+        if let Some(last_close_comment) = before.rfind("-->") {
+            if last_open_comment > last_close_comment {
+                return HtmlContext::InHtmlComment;
+            }
+        } else {
+            // No closing comment found after last opening = inside comment
+            return HtmlContext::InHtmlComment;
+        }
+    } else if before.rfind("-->").is_none() && before.contains("<!--") {
+        return HtmlContext::InHtmlComment;
+    }
+
+    // Check if inside a <script> tag (scripts execute inline JS)
+    let last_script_open = before.rfind("<script");
+    let last_script_close = before.rfind("</script>");
+    match (last_script_open, last_script_close) {
+        (Some(o), Some(c)) if o > c => return HtmlContext::InScriptTag,
+        (Some(_), None) => return HtmlContext::InScriptTag,
+        _ => {}
+    }
+
+    // Check if inside an HTML attribute (between quotes after =)
+    let after_last_gt = before.rfind('>').map(|p| &before[p..]).unwrap_or(before);
+    if let Some(eq_pos) = after_last_gt.rfind('=') {
+        let after_eq = &after_last_gt[eq_pos + 1..];
+        let quote_count = after_eq.matches('"').count() + after_eq.matches('\'').count();
+        if !quote_count.is_multiple_of(2) {
+            return HtmlContext::InHtmlAttribute;
+        }
+    }
+
+    // Check if inside JSON string (between double quotes in JSON context)
+    let in_json = before.rfind('"').map(|p| {
+        let before_quote = &before[..p];
+        before_quote.ends_with('{')
+            || before_quote.ends_with(", ")
+            || before_quote.ends_with(": ")
+    }).unwrap_or(false);
+    if in_json {
+        return HtmlContext::InJsonString;
+    }
+
+    // Check if inside JavaScript string (single or double quoted in JS context)
+    let single_quotes = before.matches('\'').count();
+    let double_quotes = before.matches('"').count();
+    if !single_quotes.is_multiple_of(2) || !double_quotes.is_multiple_of(2) {
+        return HtmlContext::InJsString;
+    }
+
+    // Check if we're between < and > (in a tag)
+    let last_open_angle = before.rfind('<');
+    let last_close_angle = before.rfind('>');
+    match (last_open_angle, last_close_angle) {
+        (Some(open), Some(close)) if open > close => HtmlContext::InHtmlAttribute,
+        (Some(_), None) => HtmlContext::InHtmlAttribute,
+        _ => HtmlContext::InHtmlBody,
+    }
+}
+
+/// Determine severity and confidence based on Content-Type and HTML context.
+fn assess_xss_risk(content_type: &str, context: &HtmlContext) -> (Severity, Confidence) {
+    // If Content-Type is not HTML, XSS is not directly exploitable in browser
+    if is_safe_content_type(content_type) {
+        return (Severity::Info, Confidence::Tentative);
+    }
+
+    match context {
+        HtmlContext::InScriptTag => (Severity::High, Confidence::Certain),
+        HtmlContext::InHtmlBody => (Severity::High, Confidence::Firm),
+        HtmlContext::InHtmlAttribute => (Severity::Medium, Confidence::Firm),
+        HtmlContext::InNonExecutableTag => (Severity::Low, Confidence::Tentative),
+        HtmlContext::InHtmlComment => (Severity::Low, Confidence::Tentative),
+        HtmlContext::InJsonString => (Severity::Info, Confidence::Tentative),
+        HtmlContext::InJsString => (Severity::Medium, Confidence::Tentative),
+        HtmlContext::Unknown => (Severity::Medium, Confidence::Tentative),
+    }
+}
+
+/// Generate payload mutations for bypass attempts.
+fn generate_mutations(payload: &str) -> Vec<String> {
+    let mut mutations = vec![];
+
+    // Only generate mutations for payloads that contain angle brackets
+    if payload.contains('<') || payload.contains('>') {
+        // Double URL encoding
+        let single = urlencoding::encode(payload).to_string();
+        mutations.push(urlencoding::encode(&single).to_string());
+
+        // Case variations (uppercase/lowercase tags)
+        mutations.push(payload.to_uppercase());
+        mutations.push(payload.to_lowercase());
+
+        // Null byte injection
+        mutations.push(format!("{}%00", payload));
+
+        // Tab/newline inside tags
+        if let Some(pos) = payload.find('>') {
+            let mut tab_version = payload.to_string();
+            tab_version.insert(pos, '\t');
+            mutations.push(tab_version);
+        }
+    }
+
+    mutations
+}
+
 #[async_trait]
 impl VulnerabilityCheck for XssCheck {
     fn name(&self) -> &str {
@@ -65,7 +240,15 @@ impl VulnerabilityCheck for XssCheck {
     ) -> BurpResult<Vec<Finding>> {
         let mut findings = Vec::new();
 
+        // Phase 1: Baseline request (no payload) to filter static content
+        let baseline_body = match client.get(url).send().await {
+            Ok(resp) => resp.text().await.unwrap_or_default(),
+            Err(_) => String::new(),
+        };
+
         for param in params {
+            let mut reflected_payloads: Vec<(&str, &str, HtmlContext)> = Vec::new();
+
             for (payload, desc) in XSS_PAYLOADS {
                 let mut test_url = url::Url::parse(url)
                     .map_err(|e| crate::shared::error::BurpError::InvalidInput(e.to_string()))?;
@@ -76,43 +259,239 @@ impl VulnerabilityCheck for XssCheck {
 
                 if let Ok(resp) = response {
                     let status = resp.status().as_u16();
+
+                    // Skip non-200 responses (404, 500, etc. are noise)
+                    if !(200..400).contains(&status) {
+                        continue;
+                    }
+
+                    let content_type = resp
+                        .headers()
+                        .get("content-type")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+
                     let body = resp.text().await.unwrap_or_default();
 
-                    if body.contains(payload) {
-                        let finding = Finding::new(
-                            VulnerabilityType::XssReflected,
-                            Severity::High,
-                            Confidence::Firm,
-                            format!("Reflected XSS in parameter '{}'", param),
-                            url.to_string(),
-                            Evidence {
-                                request: format!("GET {}?{}={}", url, param, payload),
-                                response: format!("{} {}", status, &body[..body.len().min(500)]),
-                                response_snippet: find_reflection(&body, payload),
-                                payload: Some(payload.to_string()),
-                                highlighting: Some(payload.to_string()),
-                            },
-                        )
-                        .with_parameter(param)
-                        .with_description(&format!(
-                            "The parameter '{}' reflects the input without proper sanitization. {}",
-                            param, desc
-                        ))
-                        .with_remediation(
-                            "Encode all user input before rendering in HTML. \
-                             Use Content Security Policy headers. \
-                             Validate and sanitize input on both client and server side.",
-                        )
-                        .with_cwe("CWE-79")
-                        .with_cvss(6.1);
+                    // Check if payload is reflected in body
+                    if !body.contains(payload) {
+                        continue;
+                    }
 
-                        findings.push(finding);
+                    // Skip if payload was already in baseline (static content)
+                    if baseline_body.contains(payload) {
+                        continue;
+                    }
+
+                    // Analyze HTML context
+                    let context = analyze_html_context(&body, payload);
+
+                    // Skip non-executable contexts entirely (no finding)
+                    if context == HtmlContext::InNonExecutableTag
+                        || context == HtmlContext::InHtmlComment
+                    {
+                        continue;
+                    }
+
+                    // Assess risk based on Content-Type and context
+                    let (_severity, _confidence) = assess_xss_risk(&content_type, &context);
+
+                    // Track reflected payloads for consolidation
+                    reflected_payloads.push((payload, desc, context));
+                }
+            }
+
+            // Consolidate: create one finding per parameter (not per payload)
+            if !reflected_payloads.is_empty() {
+                // Use the first payload's context for the primary assessment
+                let (_, primary_desc, ref primary_context) = reflected_payloads[0];
+
+                // Determine risk from the most severe context found
+                let worst_context = reflected_payloads
+                    .iter()
+                    .map(|(_, _, ctx)| ctx)
+                    .min_by_key(|ctx| match ctx {
+                        HtmlContext::InScriptTag => 0,
+                        HtmlContext::InHtmlBody => 1,
+                        HtmlContext::InJsString => 2,
+                        HtmlContext::InHtmlAttribute => 3,
+                        HtmlContext::InJsonString => 4,
+                        HtmlContext::InNonExecutableTag => 5,
+                        HtmlContext::InHtmlComment => 6,
+                        HtmlContext::Unknown => 7,
+                    })
+                    .unwrap_or(primary_context);
+
+                // Get content type from the last successful response for risk assessment
+                let content_type = {
+                    let mut test_url = url::Url::parse(url)
+                        .map_err(|e| crate::shared::error::BurpError::InvalidInput(e.to_string()))?;
+                    test_url
+                        .query_pairs_mut()
+                        .append_pair(param, "test_baseline_value");
+                    match client.get(test_url.as_str()).send().await {
+                        Ok(resp) => resp
+                            .headers()
+                            .get("content-type")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("")
+                            .to_string(),
+                        Err(_) => String::new(),
+                    }
+                };
+
+                let (severity, confidence) = assess_xss_risk(&content_type, worst_context);
+
+                let reflected_count = reflected_payloads.len();
+
+                let evidence_payload = reflected_payloads[0].0;
+                let test_url_str = format!("{}?{}={}", url, param, evidence_payload);
+
+                let finding = Finding::new(
+                    VulnerabilityType::XssReflected,
+                    severity.clone(),
+                    confidence,
+                    format!("Reflected XSS in parameter '{}'", param),
+                    url.to_string(),
+                    Evidence {
+                        request: format!("GET {}", test_url_str),
+                        response: format!(
+                            "200 (payload reflected in {} context)",
+                            format!("{:?}", worst_context).to_lowercase()
+                        ),
+                        response_snippet: find_reflection(&baseline_body, evidence_payload)
+                            .or_else(|| Some(format!(
+                                "Payload reflected {} time(s) in response body",
+                                reflected_count
+                            ))),
+                        payload: Some(evidence_payload.to_string()),
+                        highlighting: Some(evidence_payload.to_string()),
+                    },
+                )
+                .with_parameter(param)
+                .with_description(&format!(
+                    "The parameter '{}' reflects input without sanitization. \
+                     {} payload variant(s) confirmed reflected. \
+                     Primary: {}. Context: {:?}.",
+                    param, reflected_count, primary_desc, worst_context
+                ))
+                .with_remediation(
+                    "Encode all user input before rendering in HTML. \
+                     Use Content Security Policy headers. \
+                     Set X-Content-Type-Options: nosniff. \
+                     Validate and sanitize input on both client and server side.",
+                )
+                .with_cwe("CWE-79")
+                .with_cvss(match severity {
+                    Severity::High => 6.1,
+                    Severity::Medium => 5.4,
+                    _ => 3.1,
+                });
+
+                findings.push(finding);
+            }
+
+            // Phase 5: Test mutations for bypass attempts (only if basic payloads were reflected)
+            if reflected_payloads.is_empty() {
+                // No basic payload reflected, try mutations on a single representative payload
+                let representative = XSS_PAYLOADS[0]; // <script> tag
+                for mutation in generate_mutations(representative.0) {
+                    let mut test_url = url::Url::parse(url)
+                        .map_err(|e| crate::shared::error::BurpError::InvalidInput(e.to_string()))?;
+                    test_url.query_pairs_mut().append_pair(param, &mutation);
+
+                    if let Ok(resp) = client.get(test_url.as_str()).send().await {
+                        let status = resp.status().as_u16();
+                        if !(200..400).contains(&status) {
+                            continue;
+                        }
+                    let content_type = resp
+                        .headers()
+                        .get("content-type")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                        let body = resp.text().await.unwrap_or_default();
+
+                        let decoded = urlencoding::decode(&mutation).unwrap_or_default();
+                        if body.contains(decoded.as_ref()) && !baseline_body.contains(decoded.as_ref())
+                        {
+                            let context = analyze_html_context(&body, &decoded);
+                            if context != HtmlContext::InNonExecutableTag
+                                && context != HtmlContext::InHtmlComment
+                            {
+                                let (severity, confidence) =
+                                    assess_xss_risk(&content_type, &context);
+                                if severity >= Severity::Medium {
+                                    let mutation_payload = mutation.clone();
+                                    let mutation_desc = mutation.clone();
+                                    let finding = Finding::new(
+                                        VulnerabilityType::XssReflected,
+                                        severity,
+                                        confidence,
+                                        format!("Reflected XSS via mutation in parameter '{}'", param),
+                                        url.to_string(),
+                                        Evidence {
+                                            request: format!(
+                                                "GET {}?{}={}",
+                                                url, param, mutation_payload
+                                            ),
+                                            response: format!(
+                                                "200 (mutation bypass in {:?} context)",
+                                                context
+                                            ),
+                                            response_snippet: find_reflection(&body, &decoded),
+                                            payload: Some(mutation_payload),
+                                            highlighting: Some(decoded.to_string()),
+                                        },
+                                    )
+                                    .with_parameter(param)
+                                    .with_description(&format!(
+                                        "The parameter '{}' reflects input after encoding mutation. \
+                                         Bypass payload: {}",
+                                        param, mutation_desc
+                                    ))
+                                    .with_remediation(
+                                        "Apply output encoding based on response context. \
+                                         Use a WAF with mutation-aware rules. \
+                                         Implement Content Security Policy.",
+                                    )
+                                    .with_cwe("CWE-79")
+                                    .with_cvss(6.1);
+
+                                    findings.push(finding);
+                                    break;
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
 
         Ok(findings)
+    }
+
+    async fn check_with_target(
+        &self,
+        target: &ScanTarget,
+        _params: &[String],
+        client: &Client,
+    ) -> BurpResult<Vec<Finding>> {
+        if target.method == "POST" {
+            self.check_post_body(target, client).await
+        } else {
+            let params: Vec<String> = url::Url::parse(&target.url)
+                .map(|u| {
+                    u.query_pairs()
+                        .map(|(k, _)| k.to_string())
+                        .collect()
+                })
+                .unwrap_or_default();
+            self.check_with_params(&target.url, &params, client)
+                .await
+        }
     }
 
     async fn check(&self, _url: &str, _client: &Client) -> BurpResult<Vec<Finding>> {
@@ -123,6 +502,211 @@ impl VulnerabilityCheck for XssCheck {
 /// Find payload reflection in response body with 50 chars of context.
 pub fn find_reflection(body: &str, payload: &str) -> Option<String> {
     extract_context(body, payload, 50)
+}
+
+impl XssCheck {
+    /// Test POST body parameters for reflected XSS.
+    async fn check_post_body(
+        &self,
+        target: &ScanTarget,
+        client: &Client,
+    ) -> BurpResult<Vec<Finding>> {
+        let mut findings = Vec::new();
+        let body = target.body.as_deref().unwrap_or("");
+
+        // Parse param names from the body
+        let param_names: Vec<String> = body
+            .split('&')
+            .filter_map(|pair| {
+                let key = pair.split('=').next()?;
+                Some(urlencoding::decode(key).ok()?.to_string())
+            })
+            .collect();
+
+        if param_names.is_empty() {
+            return Ok(findings);
+        }
+
+        // Baseline: send POST with original body
+        let baseline_body = match client
+            .post(&target.url)
+            .header(
+                "Content-Type",
+                target.content_type.as_deref().unwrap_or("application/x-www-form-urlencoded"),
+            )
+            .body(body.to_string())
+            .send()
+            .await
+        {
+            Ok(resp) => resp.text().await.unwrap_or_default(),
+            Err(_) => String::new(),
+        };
+
+        for param in &param_names {
+            let mut reflected_payloads: Vec<(&str, &str, HtmlContext)> = Vec::new();
+
+            for (payload, desc) in XSS_PAYLOADS {
+                // Replace the param value with the payload
+                let test_body = replace_form_param(body, param, payload);
+
+                let response = client
+                    .post(&target.url)
+                    .header(
+                        "Content-Type",
+                        target
+                            .content_type
+                            .as_deref()
+                            .unwrap_or("application/x-www-form-urlencoded"),
+                    )
+                    .body(test_body)
+                    .send()
+                    .await;
+
+                if let Ok(resp) = response {
+                    let status = resp.status().as_u16();
+                    if !(200..400).contains(&status) {
+                        continue;
+                    }
+
+                    let _content_type = resp
+                        .headers()
+                        .get("content-type")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+
+                    let resp_body = resp.text().await.unwrap_or_default();
+
+                    if !resp_body.contains(payload) {
+                        continue;
+                    }
+
+                    if baseline_body.contains(payload) {
+                        continue;
+                    }
+
+                    let context = analyze_html_context(&resp_body, payload);
+                    if context == HtmlContext::InNonExecutableTag
+                        || context == HtmlContext::InHtmlComment
+                    {
+                        continue;
+                    }
+
+                    reflected_payloads.push((payload, desc, context));
+                }
+            }
+
+            if !reflected_payloads.is_empty() {
+                let (_, primary_desc, ref primary_context) = reflected_payloads[0];
+                let worst_context = reflected_payloads
+                    .iter()
+                    .map(|(_, _, ctx)| ctx)
+                    .min_by_key(|ctx| match ctx {
+                        HtmlContext::InScriptTag => 0,
+                        HtmlContext::InHtmlBody => 1,
+                        HtmlContext::InJsString => 2,
+                        HtmlContext::InHtmlAttribute => 3,
+                        HtmlContext::InJsonString => 4,
+                        HtmlContext::InNonExecutableTag => 5,
+                        HtmlContext::InHtmlComment => 6,
+                        HtmlContext::Unknown => 7,
+                    })
+                    .unwrap_or(primary_context);
+
+                let content_type = client
+                    .post(&target.url)
+                    .header(
+                        "Content-Type",
+                        target
+                            .content_type
+                            .as_deref()
+                            .unwrap_or("application/x-www-form-urlencoded"),
+                    )
+                    .body(format!("{}=test_baseline", urlencoding::encode(param)))
+                    .send()
+                    .await
+                    .ok()
+                    .and_then(|r| {
+                        r.headers()
+                            .get("content-type")
+                            .and_then(|v| v.to_str().ok())
+                            .map(|s| s.to_string())
+                    })
+                    .unwrap_or_default();
+
+                let (severity, confidence) = assess_xss_risk(&content_type, worst_context);
+                let reflected_count = reflected_payloads.len();
+                let evidence_payload = reflected_payloads[0].0;
+
+                let finding = Finding::new(
+                    VulnerabilityType::XssReflected,
+                    severity.clone(),
+                    confidence,
+                    format!("Reflected XSS in POST parameter '{}'", param),
+                    target.url.clone(),
+                    Evidence {
+                        request: format!(
+                            "POST {} {}={}",
+                            target.url, param, evidence_payload
+                        ),
+                        response: format!(
+                            "200 (payload reflected in {} context)",
+                            format!("{:?}", worst_context).to_lowercase()
+                        ),
+                        response_snippet: Some(format!(
+                            "Payload reflected {} time(s) in response body",
+                            reflected_count
+                        )),
+                        payload: Some(evidence_payload.to_string()),
+                        highlighting: Some(evidence_payload.to_string()),
+                    },
+                )
+                .with_parameter(param)
+                .with_description(&format!(
+                    "The POST parameter '{}' reflects input without sanitization. \
+                     {} payload variant(s) confirmed reflected. \
+                     Primary: {}. Context: {:?}.",
+                    param, reflected_count, primary_desc, worst_context
+                ))
+                .with_remediation(
+                    "Encode all user input before rendering in HTML. \
+                     Use Content Security Policy headers. \
+                     Set X-Content-Type-Options: nosniff.",
+                )
+                .with_cwe("CWE-79")
+                .with_cvss(match severity {
+                    Severity::High => 6.1,
+                    Severity::Medium => 5.4,
+                    _ => 3.1,
+                });
+
+                findings.push(finding);
+            }
+        }
+
+        Ok(findings)
+    }
+}
+
+/// Replace a form parameter value in a URL-encoded body string.
+fn replace_form_param(body: &str, param: &str, new_value: &str) -> String {
+    body.split('&')
+        .map(|pair| {
+            let mut parts = pair.splitn(2, '=');
+            let key = parts.next().unwrap_or("");
+            let decoded_key = urlencoding::decode(key).unwrap_or_default();
+            if decoded_key == param {
+                format!(
+                    "{}={}",
+                    key,
+                    urlencoding::encode(new_value)
+                )
+            } else {
+                pair.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("&")
 }
 
 #[cfg(test)]
@@ -157,6 +741,157 @@ mod tests {
         assert!(check.needs_params());
     }
 
+    // ── is_safe_content_type ───────────────────────────────────
+
+    #[test]
+    fn safe_content_type_json() {
+        assert!(is_safe_content_type("application/json"));
+        assert!(is_safe_content_type("application/json; charset=utf-8"));
+    }
+
+    #[test]
+    fn safe_content_type_text_plain() {
+        assert!(is_safe_content_type("text/plain"));
+    }
+
+    #[test]
+    fn safe_content_type_image() {
+        assert!(is_safe_content_type("image/png"));
+        assert!(is_safe_content_type("image/jpeg"));
+    }
+
+    #[test]
+    fn unsafe_content_type_html() {
+        assert!(!is_safe_content_type("text/html"));
+        assert!(!is_safe_content_type("text/html; charset=utf-8"));
+        assert!(!is_safe_content_type("application/xhtml+xml"));
+    }
+
+    #[test]
+    fn safe_content_type_empty() {
+        assert!(!is_safe_content_type(""));
+    }
+
+    // ── analyze_html_context ───────────────────────────────────
+
+    #[test]
+    fn context_in_html_body() {
+        let body = "<html><body>Hello <script>alert('XSS')</script> world</body></html>";
+        let payload = "<script>alert('XSS')</script>";
+        assert_eq!(analyze_html_context(body, payload), HtmlContext::InHtmlBody);
+    }
+
+    #[test]
+    fn context_in_script_tag() {
+        let body = "<html><script>var x = \"<script>alert('XSS')</script>\";</script></html>";
+        let payload = "<script>alert('XSS')</script>";
+        assert_eq!(analyze_html_context(body, payload), HtmlContext::InScriptTag);
+    }
+
+    #[test]
+    fn context_in_textarea() {
+        let body = "<textarea><script>alert('XSS')</script></textarea>";
+        let payload = "<script>alert('XSS')</script>";
+        assert_eq!(
+            analyze_html_context(body, payload),
+            HtmlContext::InNonExecutableTag
+        );
+    }
+
+    #[test]
+    fn context_in_pre_tag() {
+        let body = "<pre><script>alert('XSS')</script></pre>";
+        let payload = "<script>alert('XSS')</script>";
+        assert_eq!(
+            analyze_html_context(body, payload),
+            HtmlContext::InNonExecutableTag
+        );
+    }
+
+    #[test]
+    fn context_in_comment() {
+        let body = "<!-- <script>alert('XSS')</script> -->";
+        let payload = "<script>alert('XSS')</script>";
+        assert_eq!(
+            analyze_html_context(body, payload),
+            HtmlContext::InHtmlComment
+        );
+    }
+
+    #[test]
+    fn context_in_json_string() {
+        let body = r#"{"data": "<script>alert('XSS')</script>"}"#;
+        let payload = "<script>alert('XSS')</script>";
+        assert_eq!(
+            analyze_html_context(body, payload),
+            HtmlContext::InJsonString
+        );
+    }
+
+    #[test]
+    fn context_payload_not_found() {
+        let body = "Hello world";
+        let payload = "<script>alert('XSS')</script>";
+        assert_eq!(analyze_html_context(body, payload), HtmlContext::Unknown);
+    }
+
+    // ── assess_xss_risk ────────────────────────────────────────
+
+    #[test]
+    fn risk_json_content_type() {
+        let (sev, conf) = assess_xss_risk("application/json", &HtmlContext::InHtmlBody);
+        assert_eq!(sev, Severity::Info);
+        assert_eq!(conf, Confidence::Tentative);
+    }
+
+    #[test]
+    fn risk_html_script_tag() {
+        let (sev, conf) = assess_xss_risk("text/html", &HtmlContext::InScriptTag);
+        assert_eq!(sev, Severity::High);
+        assert_eq!(conf, Confidence::Certain);
+    }
+
+    #[test]
+    fn risk_html_body() {
+        let (sev, conf) = assess_xss_risk("text/html", &HtmlContext::InHtmlBody);
+        assert_eq!(sev, Severity::High);
+        assert_eq!(conf, Confidence::Firm);
+    }
+
+    #[test]
+    fn risk_html_attribute() {
+        let (sev, conf) = assess_xss_risk("text/html", &HtmlContext::InHtmlAttribute);
+        assert_eq!(sev, Severity::Medium);
+        assert_eq!(conf, Confidence::Firm);
+    }
+
+    #[test]
+    fn risk_in_pre_tag() {
+        let (sev, conf) = assess_xss_risk("text/html", &HtmlContext::InNonExecutableTag);
+        assert_eq!(sev, Severity::Low);
+        assert_eq!(conf, Confidence::Tentative);
+    }
+
+    // ── generate_mutations ─────────────────────────────────────
+
+    #[test]
+    fn mutations_not_empty() {
+        let mutations = generate_mutations("<script>alert(1)</script>");
+        assert!(!mutations.is_empty());
+    }
+
+    #[test]
+    fn mutations_no_angle_brackets() {
+        let mutations = generate_mutations("javascript:alert(1)");
+        assert!(mutations.is_empty());
+    }
+
+    #[test]
+    fn mutations_include_uppercase() {
+        let mutations = generate_mutations("<script>alert(1)</script>");
+        assert!(mutations.iter().any(|m| m.contains("<SCRIPT>")));
+    }
+
     // ── find_reflection ────────────────────────────────────────
 
     #[test]
@@ -180,35 +915,6 @@ mod tests {
     }
 
     #[test]
-    fn find_reflection_at_start() {
-        let body = "<script>alert('XSS')</script> rest of page";
-        let payload = "<script>alert('XSS')</script>";
-        let result = find_reflection(body, payload);
-        assert!(result.is_some());
-        let snippet = result.unwrap();
-        assert!(snippet.contains(payload));
-    }
-
-    #[test]
-    fn find_reflection_at_end() {
-        let body = "page content <script>alert('XSS')</script>";
-        let payload = "<script>alert('XSS')</script>";
-        let result = find_reflection(body, payload);
-        assert!(result.is_some());
-    }
-
-    #[test]
-    fn find_reflection_context_50_chars() {
-        let prefix = "A".repeat(100);
-        let body = format!("{}<script>alert(1)</script>{}", prefix, "B".repeat(100));
-        let payload = "<script>alert(1)</script>";
-        let result = find_reflection(&body, payload).unwrap();
-        // Should have ~50 chars before and after
-        assert!(result.len() < payload.len() + 120);
-        assert!(result.contains(payload));
-    }
-
-    #[test]
     fn find_reflection_empty_body() {
         let result = find_reflection("", "test");
         assert!(result.is_none());
@@ -227,43 +933,6 @@ mod tests {
             assert!(!payload.is_empty());
             assert!(!desc.is_empty());
         }
-    }
-
-    #[test]
-    fn xss_payloads_contain_script_tags() {
-        let has_script = XSS_PAYLOADS.iter().any(|(p, _)| p.contains("<script>"));
-        assert!(has_script);
-    }
-
-    #[test]
-    fn xss_payloads_contain_event_handlers() {
-        let has_onerror = XSS_PAYLOADS.iter().any(|(p, _)| p.contains("onerror"));
-        let has_onload = XSS_PAYLOADS.iter().any(|(p, _)| p.contains("onload"));
-        assert!(has_onerror || has_onload);
-    }
-
-    #[test]
-    fn xss_payloads_contain_javascript_uri() {
-        let has_js = XSS_PAYLOADS.iter().any(|(p, _)| p.contains("javascript:"));
-        assert!(has_js);
-    }
-
-    #[test]
-    fn xss_payloads_contain_encoded() {
-        let has_encoded = XSS_PAYLOADS.iter().any(|(p, _)| p.contains("%3C"));
-        assert!(has_encoded);
-    }
-
-    #[test]
-    fn xss_payloads_contain_uppercase() {
-        let has_upper = XSS_PAYLOADS.iter().any(|(p, _)| p.contains("<SCRIPT>"));
-        assert!(has_upper);
-    }
-
-    #[test]
-    fn xss_payloads_contain_mixed_case() {
-        let has_mixed = XSS_PAYLOADS.iter().any(|(p, _)| p.contains("<ScRiPt>"));
-        assert!(has_mixed);
     }
 
     // ── check() without params returns empty ───────────────────

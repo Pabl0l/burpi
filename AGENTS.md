@@ -319,9 +319,9 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 ## Testing
 
 ### Test stats
-- **598 tests** passing (551 unit + 17 E2E + 14 integration + 16 property)
+- **628 tests** passing (581 unit + 17 e2e + 14 integration + 16 property)
 - **0 clippy warnings**
-- Release build succeeds
+- Release build succeeds (~4.1 MB)
 
 ### Running tests
 ```bash
@@ -396,7 +396,9 @@ cargo test                    # All tests
 | 5 | UI/Reporting (53 tests, 534 total) | ✅ Done |
 | 6 | Testing Completo (581 tests, 0 clippy) | ✅ Done |
 | 7 | Modularization & Refactoring (598 tests) | ✅ Done |
-| 8 | Documentation & v1.0 publication | 🔄 In Progress |
+| 8 | Scanner Improvements v2 (571 tests, 0 clippy) | ✅ Done |
+| 9 | Crawler, POST body testing, FP reduction (628 tests, 0 clippy) | ✅ Done |
+| 10 | Documentation & v1.0 publication | 🔄 In Progress |
 
 ## Post-MVP Roadmap
 

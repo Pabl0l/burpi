@@ -1,4 +1,5 @@
 pub mod checks;
+pub mod crawler;
 pub mod engine;
 pub mod findings;
 

@@ -60,6 +60,41 @@ pub async fn execute(args: ScanArgs) -> BurpResult<()> {
             cookie[..cookie.len().min(40)].bright_white()
         );
     }
+    if args.method != "GET" {
+        println!(
+            "  {}: {}",
+            "Method".bright_blue(),
+            args.method.bright_white()
+        );
+    }
+    if let Some(ref data) = args.data {
+        println!(
+            "  {}: {}",
+            "Body".bright_blue(),
+            data[..data.len().min(40)].bright_white()
+        );
+    }
+    if let Some(ref ct) = args.content_type {
+        println!(
+            "  {}: {}",
+            "Content-Type".bright_blue(),
+            ct.bright_white()
+        );
+    }
+    if args.discover_params {
+        println!(
+            "  {}: {}",
+            "Discover params".bright_blue(),
+            "yes".bright_green()
+        );
+    }
+    if args.depth > 0 {
+        println!(
+            "  {}: {}",
+            "Crawl depth".bright_blue(),
+            args.depth.to_string().bright_white()
+        );
+    }
     println!();
 
     // Build scanner config
@@ -70,6 +105,12 @@ pub async fn execute(args: ScanArgs) -> BurpResult<()> {
         follow_redirects: args.follow_redirects,
         max_redirect_depth: 3,
         enabled_checks,
+        method: args.method.to_uppercase(),
+        data: args.data,
+        content_type: args.content_type,
+        discover_params: args.discover_params,
+        cookie: args.cookie,
+        depth: args.depth,
     };
 
     // Create engine

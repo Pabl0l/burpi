@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use reqwest::Client;
 
+use super::super::crawler::ScanTarget;
 use super::super::findings::{Confidence, Evidence, Finding, Severity, VulnerabilityType};
 use super::VulnerabilityCheck;
 use crate::shared::error::BurpResult;
@@ -25,6 +26,16 @@ pub const SQLI_ERROR_SIGNATURES: &[&str] = &[
     "unexpected end of sql command",
     "invalid column name",
     "column count doesn't match",
+];
+
+/// Patterns that look like SQL errors but are NOT — known false positives.
+/// These are framework-specific error messages that always appear when
+/// ASP.NET viewstate/validation is tampered with, regardless of DB errors.
+pub const SQLI_FALSE_POSITIVE_PATTERNS: &[&str] = &[
+    "the state information is invalid for this page",
+    "viewstate validation failed",
+    "validation of viewstate mac failed",
+    "invalid viewstate",
 ];
 
 pub struct SqliPayload {
@@ -121,7 +132,8 @@ impl VulnerabilityCheck for SqlInjectionCheck {
     ) -> BurpResult<Vec<Finding>> {
         let mut findings = Vec::new();
 
-        let _baseline = get_baseline(url, client).await;
+        // Baseline: request without payload to compare responses
+        let baseline_body = get_baseline(url, client).await;
 
         for param in params {
             for sqli_payload in SQLI_PAYLOADS {
@@ -138,61 +150,100 @@ impl VulnerabilityCheck for SqlInjectionCheck {
 
                 if let Ok(resp) = response {
                     let status = resp.status().as_u16();
+                    let content_type = resp
+                        .headers()
+                        .get("content-type")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_lowercase();
                     let body = resp.text().await.unwrap_or_default();
                     let body_lower = body.to_lowercase();
 
-                    // Time-based detection
-                    if sqli_payload.is_time_based && elapsed.as_secs() >= 4 {
-                        findings.push(
-                            Finding::new(
-                                VulnerabilityType::SqlInjectionTime,
-                                Severity::Critical,
-                                Confidence::Firm,
-                                format!("Time-based SQL Injection in parameter '{}'", param),
-                                url.to_string(),
-                                Evidence {
-                                    request: format!(
-                                        "GET {}?{}={}",
-                                        url, param, sqli_payload.payload
-                                    ),
-                                    response: format!(
-                                        "Response time: {}ms (baseline: ~0ms)",
-                                        elapsed.as_millis()
-                                    ),
-                                    response_snippet: None,
-                                    payload: Some(sqli_payload.payload.to_string()),
-                                    highlighting: None,
-                                },
-                            )
-                            .with_parameter(param)
-                            .with_description(&format!(
-                                "The parameter '{}' is vulnerable to time-based blind SQL injection. \
-                                 Response was delayed by {}ms after injecting '{}'.",
-                                param,
-                                elapsed.as_millis(),
-                                sqli_payload.description
-                            ))
-                            .with_remediation(
-                                "Use parameterized queries (prepared statements). \
-                                 Never concatenate user input into SQL queries. \
-                                 Implement input validation.",
-                            )
-                            .with_cwe("CWE-89")
-                            .with_cvss(9.8),
-                        );
+                    // Skip JSON/text responses — they echo payloads but aren't SQL errors
+                    if content_type.contains("application/json")
+                        || content_type.contains("text/plain")
+                    {
                         continue;
                     }
 
-                    // Error-based detection
-                    let has_error_keyword = sqli_payload
-                        .error_keywords
-                        .iter()
-                        .any(|kw| body_lower.contains(kw));
+                    // Time-based detection: require BOTH delay AND body change
+                    if sqli_payload.is_time_based && elapsed.as_secs() >= 4 {
+                        // Verify the body actually changed (not just a slow static page)
+                        if body != baseline_body {
+                            findings.push(
+                                Finding::new(
+                                    VulnerabilityType::SqlInjectionTime,
+                                    Severity::Critical,
+                                    Confidence::Firm,
+                                    format!("Time-based SQL Injection in parameter '{}'", param),
+                                    url.to_string(),
+                                    Evidence {
+                                        request: format!(
+                                            "GET {}?{}={}",
+                                            url, param, sqli_payload.payload
+                                        ),
+                                        response: format!(
+                                            "Response time: {}ms (baseline: ~0ms)",
+                                            elapsed.as_millis()
+                                        ),
+                                        response_snippet: None,
+                                        payload: Some(sqli_payload.payload.to_string()),
+                                        highlighting: None,
+                                    },
+                                )
+                                .with_parameter(param)
+                                .with_description(&format!(
+                                    "The parameter '{}' is vulnerable to time-based blind SQL injection. \
+                                     Response was delayed by {}ms after injecting '{}'.",
+                                    param,
+                                    elapsed.as_millis(),
+                                    sqli_payload.description
+                                ))
+                                .with_remediation(
+                                    "Use parameterized queries (prepared statements). \
+                                     Never concatenate user input into SQL queries. \
+                                     Implement input validation.",
+                                )
+                                .with_cwe("CWE-89")
+                                .with_cvss(9.8),
+                            );
+                            continue;
+                        }
+                    }
+
+                    // Error-based detection: body MUST differ from baseline
+                    // Same body = static HTML content, not a SQL error
+                    if body == baseline_body {
+                        continue;
+                    }
+
+                    // Body changed — now check if the NEW content contains SQL errors
                     let has_sql_error = SQLI_ERROR_SIGNATURES
                         .iter()
                         .any(|sig| body_lower.contains(sig));
 
-                    if has_error_keyword || has_sql_error {
+                    let has_error_keyword = sqli_payload
+                        .error_keywords
+                        .iter()
+                        .any(|kw| {
+                            if !body_lower.contains(kw) {
+                                return false;
+                            }
+                            // Skip keywords that are part of the payload or param name
+                            let payload_lower = sqli_payload.payload.to_lowercase();
+                            let param_lower = param.to_lowercase();
+                            if payload_lower.contains(kw) || param_lower.contains(kw) {
+                                return false;
+                            }
+                            true
+                        });
+
+                    // Filter known false positives (ASP.NET viewstate, generic errors, etc.)
+                    let is_false_positive = SQLI_FALSE_POSITIVE_PATTERNS
+                        .iter()
+                        .any(|pat| body_lower.contains(pat));
+
+                    if (has_error_keyword || has_sql_error) && !is_false_positive {
                         let error_snippet = extract_error_snippet(&body);
 
                         findings.push(
@@ -274,8 +325,194 @@ impl VulnerabilityCheck for SqlInjectionCheck {
         Ok(findings)
     }
 
+    async fn check_with_target(
+        &self,
+        target: &ScanTarget,
+        _params: &[String],
+        client: &Client,
+    ) -> BurpResult<Vec<Finding>> {
+        if target.method == "POST" {
+            self.check_post_body(target, client).await
+        } else {
+            let params: Vec<String> = url::Url::parse(&target.url)
+                .map(|u| {
+                    u.query_pairs()
+                        .map(|(k, _)| k.to_string())
+                        .collect()
+                })
+                .unwrap_or_default();
+            self.check_with_params(&target.url, &params, client)
+                .await
+        }
+    }
+
     async fn check(&self, _url: &str, _client: &Client) -> BurpResult<Vec<Finding>> {
         Ok(Vec::new())
+    }
+}
+
+impl SqlInjectionCheck {
+    /// Test POST body parameters for SQL injection.
+    async fn check_post_body(
+        &self,
+        target: &ScanTarget,
+        client: &Client,
+    ) -> BurpResult<Vec<Finding>> {
+        let mut findings = Vec::new();
+        let body = target.body.as_deref().unwrap_or("");
+        let ct = target
+            .content_type
+            .as_deref()
+            .unwrap_or("application/x-www-form-urlencoded");
+
+        // Parse param names from the body
+        let param_names: Vec<String> = body
+            .split('&')
+            .filter_map(|pair| {
+                let key = pair.split('=').next()?;
+                Some(urlencoding::decode(key).ok()?.to_string())
+            })
+            .collect();
+
+        if param_names.is_empty() {
+            return Ok(findings);
+        }
+
+        // Baseline: send POST with original body
+        let baseline_body = match client
+            .post(&target.url)
+            .header("Content-Type", ct)
+            .body(body.to_string())
+            .send()
+            .await
+        {
+            Ok(resp) => resp.text().await.unwrap_or_default(),
+            Err(_) => String::new(),
+        };
+
+        for param in &param_names {
+            for sqli_payload in SQLI_PAYLOADS {
+                // Replace the param value with the payload
+                let test_body = replace_form_param(body, param, sqli_payload.payload);
+
+                let start = std::time::Instant::now();
+                let response = client
+                    .post(&target.url)
+                    .header("Content-Type", ct)
+                    .body(test_body)
+                    .send()
+                    .await;
+                let elapsed = start.elapsed();
+
+                if let Ok(resp) = response {
+                    let status = resp.status().as_u16();
+                    let resp_ct = resp
+                        .headers()
+                        .get("content-type")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_lowercase();
+                    let resp_body = resp.text().await.unwrap_or_default();
+                    let body_lower = resp_body.to_lowercase();
+
+                    // Skip JSON/text responses
+                    if resp_ct.contains("application/json")
+                        || resp_ct.contains("text/plain")
+                    {
+                        continue;
+                    }
+
+                    // Time-based: require delay AND body change
+                    if sqli_payload.is_time_based && elapsed.as_secs() >= 4
+                        && resp_body != baseline_body
+                    {
+                        findings.push(
+                            Finding::new(
+                                VulnerabilityType::SqlInjectionTime,
+                                Severity::Critical,
+                                Confidence::Firm,
+                                format!("Time-based SQL Injection in POST parameter '{}'", param),
+                                target.url.clone(),
+                                Evidence {
+                                    request: format!("POST {} (body: {}={})", target.url, param, sqli_payload.payload),
+                                    response: format!("Response time: {}ms", elapsed.as_millis()),
+                                    response_snippet: None,
+                                    payload: Some(sqli_payload.payload.to_string()),
+                                    highlighting: None,
+                                },
+                            )
+                            .with_parameter(param)
+                            .with_description(&format!(
+                                "The POST parameter '{}' is vulnerable to time-based blind SQL injection. \
+                                 Response delayed by {}ms after injecting '{}'.",
+                                param, elapsed.as_millis(), sqli_payload.description
+                            ))
+                            .with_remediation("Use parameterized queries (prepared statements).")
+                            .with_cwe("CWE-89")
+                            .with_cvss(9.8),
+                        );
+                        continue;
+                    }
+
+                    // Error-based: body MUST differ from baseline
+                    if resp_body == baseline_body {
+                        continue;
+                    }
+
+                    let has_sql_error = SQLI_ERROR_SIGNATURES
+                        .iter()
+                        .any(|sig| body_lower.contains(sig));
+
+                    let has_error_keyword = sqli_payload.error_keywords.iter().any(|kw| {
+                        if !body_lower.contains(kw) {
+                            return false;
+                        }
+                        let payload_lower = sqli_payload.payload.to_lowercase();
+                        let param_lower = param.to_lowercase();
+                        if payload_lower.contains(kw) || param_lower.contains(kw) {
+                            return false;
+                        }
+                        true
+                    });
+
+                    // Filter known false positives (ASP.NET viewstate, generic errors, etc.)
+                    let is_false_positive = SQLI_FALSE_POSITIVE_PATTERNS
+                        .iter()
+                        .any(|pat| body_lower.contains(pat));
+
+                    if (has_error_keyword || has_sql_error) && !is_false_positive {
+                        let error_snippet = extract_error_snippet(&resp_body);
+                        findings.push(
+                            Finding::new(
+                                VulnerabilityType::SqlInjection,
+                                Severity::Critical,
+                                Confidence::Firm,
+                                format!("SQL Injection in POST parameter '{}'", param),
+                                target.url.clone(),
+                                Evidence {
+                                    request: format!("POST {} (body: {}={})", target.url, param, sqli_payload.payload),
+                                    response: format!("{} {}", status, error_snippet),
+                                    response_snippet: Some(error_snippet),
+                                    payload: Some(sqli_payload.payload.to_string()),
+                                    highlighting: None,
+                                },
+                            )
+                            .with_parameter(param)
+                            .with_description(&format!(
+                                "The POST parameter '{}' is vulnerable to error-based SQL injection. \
+                                 Error: {}",
+                                param, sqli_payload.description
+                            ))
+                            .with_remediation("Use parameterized queries (prepared statements).")
+                            .with_cwe("CWE-89")
+                            .with_cvss(9.8),
+                        );
+                    }
+                }
+            }
+        }
+
+        Ok(findings)
     }
 }
 
@@ -307,6 +544,23 @@ pub fn extract_error_snippet(body: &str) -> String {
 pub fn detect_sqli_error(body: &str) -> bool {
     let lower = body.to_lowercase();
     SQLI_ERROR_SIGNATURES.iter().any(|sig| lower.contains(sig))
+}
+
+/// Replace a form parameter value in a URL-encoded body string.
+fn replace_form_param(body: &str, param: &str, new_value: &str) -> String {
+    body.split('&')
+        .map(|pair| {
+            let mut parts = pair.splitn(2, '=');
+            let key = parts.next().unwrap_or("");
+            let decoded_key = urlencoding::decode(key).unwrap_or_default();
+            if decoded_key == param {
+                format!("{}={}", key, urlencoding::encode(new_value))
+            } else {
+                pair.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("&")
 }
 
 #[cfg(test)]

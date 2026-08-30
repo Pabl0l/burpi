@@ -8,6 +8,7 @@ use crate::shared::config::ScannerConfig;
 use crate::shared::error::BurpResult;
 
 use super::checks::CheckRegistry;
+use super::crawler::{self, ScanTarget};
 use super::findings::Finding;
 
 pub struct ScanEngine {
@@ -18,10 +19,16 @@ pub struct ScanEngine {
 
 impl ScanEngine {
     pub fn new(config: ScannerConfig) -> BurpResult<Self> {
-        let client = Client::builder()
+        let mut builder = Client::builder()
             .user_agent(&config.user_agent)
             .timeout(std::time::Duration::from_millis(config.timeout_ms))
-            .danger_accept_invalid_certs(true)
+            .danger_accept_invalid_certs(true);
+
+        if !config.follow_redirects {
+            builder = builder.redirect(reqwest::redirect::Policy::none());
+        }
+
+        let client = builder
             .build()
             .map_err(|e| crate::shared::error::BurpError::Connection(e.to_string()))?;
 
@@ -40,40 +47,151 @@ impl ScanEngine {
         &self.config
     }
 
+    pub fn client(&self) -> &Client {
+        &self.client
+    }
+
     pub async fn scan(&self, target_url: &str) -> BurpResult<ScanResult> {
         info!("Starting scan against: {}", target_url);
         let start = std::time::Instant::now();
-
-        let params = discover_params(target_url);
-        debug!("Discovered {} parameters", params.len());
 
         let enabled_checks: Vec<String> = self.config.enabled_checks.to_vec();
         let checks = self.registry.get_enabled(&enabled_checks);
 
         info!("Running {} checks", checks.len());
 
+        // Phase 1: Crawl to discover URLs and forms
+        let max_urls = 50; // Safety limit
+        let targets = if self.config.depth > 0 {
+            info!("Crawling up to depth {}...", self.config.depth);
+            crawler::crawl_site(target_url, &self.client, self.config.depth, max_urls).await
+        } else {
+            // Single URL mode — still extract forms from the page
+            let (links, forms) = crawler::crawl_page(target_url, &self.client, "").await;
+            let mut targets: Vec<ScanTarget> = links
+                .into_iter()
+                .map(|url| ScanTarget {
+                    url,
+                    method: "GET".to_string(),
+                    body: None,
+                    content_type: None,
+                    source: "link".to_string(),
+                })
+                .collect();
+            let form_targets = crawler::forms_to_targets(&forms);
+            targets.extend(form_targets);
+            // Always include the original URL
+            targets.insert(
+                0,
+                ScanTarget {
+                    url: target_url.to_string(),
+                    method: "GET".to_string(),
+                    body: None,
+                    content_type: None,
+                    source: "original".to_string(),
+                },
+            );
+            targets
+        };
+
+        let total_targets = targets.len();
+        info!("Discovered {} scan targets (URLs + forms)", total_targets);
+
+        // Phase 2: Run checks against all targets
         let semaphore = Arc::new(Semaphore::new(self.config.max_concurrent_requests));
         let mut all_findings = Vec::new();
 
-        for check in &checks {
+        // Per-check timeout: 120 seconds max per check per target
+        let check_timeout = std::time::Duration::from_secs(120);
+
+        // Separate param-based checks from non-param checks
+        let param_checks: Vec<_> = checks
+            .iter()
+            .filter(|c| c.needs_params())
+            .collect();
+        let non_param_checks: Vec<_> = checks
+            .iter()
+            .filter(|c| !c.needs_params())
+            .collect();
+
+        // Run non-param checks (headers, endpoints, info_disc) once per unique URL
+        let mut tested_urls = std::collections::HashSet::new();
+        for check in &non_param_checks {
             let _permit = semaphore.clone().acquire_owned().await.unwrap();
             let check_name = check.name().to_string();
 
-            let findings = if check.needs_params() && !params.is_empty() {
-                check
-                    .check_with_params(target_url, &params, &self.client)
-                    .await?
-            } else {
-                check.check(target_url, &self.client).await?
-            };
+            for target in &targets {
+                if !tested_urls.insert(target.url.clone()) {
+                    continue; // Already tested this URL for non-param checks
+                }
 
-            debug!(
-                "Check '{}' found {} vulnerabilities",
-                check_name,
-                findings.len()
-            );
-            all_findings.extend(findings);
+                let url = target.url.clone();
+                let client = self.client.clone();
+
+                let check_fut = async { check.check(&url, &client).await };
+
+                match tokio::time::timeout(check_timeout, check_fut).await {
+                    Ok(Ok(findings)) => {
+                        all_findings.extend(findings);
+                    }
+                    Ok(Err(e)) => {
+                        debug!("Check '{}' error on {}: {}", check_name, url, e);
+                    }
+                    Err(_) => {
+                        info!("Check '{}' timed out on {}", check_name, url);
+                    }
+                }
+            }
         }
+
+        // Run param-based checks (xss, sqli) against each target
+        for check in &param_checks {
+            let _permit = semaphore.clone().acquire_owned().await.unwrap();
+            let check_name = check.name().to_string();
+
+            for target in &targets {
+                let client = self.client.clone();
+                let target_clone = target.clone();
+                let check_ref = &check;
+
+                let check_fut = async {
+                    check_ref
+                        .check_with_target(&target_clone, &[], &client)
+                        .await
+                };
+
+                match tokio::time::timeout(check_timeout, check_fut).await {
+                    Ok(Ok(findings)) => {
+                        if !findings.is_empty() {
+                            debug!(
+                                "Check '{}' found {} vulns on {}",
+                                check_name,
+                                findings.len(),
+                                target.url
+                            );
+                        }
+                        all_findings.extend(findings);
+                    }
+                    Ok(Err(e)) => {
+                        debug!("Check '{}' error on {}: {}", check_name, target.url, e);
+                    }
+                    Err(_) => {
+                        debug!("Check '{}' timed out on {}", check_name, target.url);
+                    }
+                }
+            }
+        }
+
+        // Deduplicate: keep one finding per (url, parameter, vuln_type) combo
+        let mut seen = std::collections::HashSet::new();
+        all_findings.retain(|f| {
+            let key = (
+                f.url.clone(),
+                f.parameter.clone(),
+                format!("{:?}", f.vulnerability_type),
+            );
+            seen.insert(key)
+        });
 
         let elapsed = start.elapsed();
         info!(
@@ -87,12 +205,17 @@ impl ScanEngine {
             findings: all_findings,
             duration: elapsed,
             checks_run: checks.len(),
-            parameters_found: params.len(),
+            parameters_found: total_targets,
         })
     }
 }
 
-pub fn discover_params(url: &str) -> Vec<String> {
+/// Discover parameters from URL and common parameter lists.
+///
+/// If the URL already has query parameters and `force_discover` is false,
+/// only the URL's own parameters are returned.
+/// If `force_discover` is true, common params are always appended.
+pub fn discover_params(url: &str, force_discover: bool) -> Vec<String> {
     let mut params = Vec::new();
 
     if let Ok(parsed) = url::Url::parse(url) {
@@ -104,14 +227,34 @@ pub fn discover_params(url: &str) -> Vec<String> {
         }
     }
 
-    let common_params = &[
-        "id", "page", "search", "q", "query", "user", "name", "email", "file", "path", "url",
-        "redirect", "callback", "action", "cmd", "type", "format", "lang", "debug",
-    ];
+    // Only add common params if URL has no existing params OR force_discover is true
+    if params.is_empty() || force_discover {
+        let common_params = &[
+            "id",
+            "page",
+            "search",
+            "q",
+            "query",
+            "user",
+            "name",
+            "email",
+            "file",
+            "path",
+            "url",
+            "redirect",
+            "callback",
+            "action",
+            "cmd",
+            "type",
+            "format",
+            "lang",
+            "debug",
+        ];
 
-    for param in common_params {
-        if !params.contains(&param.to_string()) {
-            params.push(param.to_string());
+        for param in common_params {
+            if !params.contains(&param.to_string()) {
+                params.push(param.to_string());
+            }
         }
     }
 
@@ -171,45 +314,46 @@ mod tests {
 
     #[test]
     fn discover_params_from_url() {
-        let params = discover_params("http://example.com/?id=1&name=test");
+        let params = discover_params("http://example.com/?id=1&name=test", false);
         assert!(params.contains(&"id".to_string()));
         assert!(params.contains(&"name".to_string()));
     }
 
     #[test]
-    fn discover_params_no_query() {
-        let params = discover_params("http://example.com/");
-        // Should still have common params
+    fn discover_params_no_query_no_force() {
+        let params = discover_params("http://example.com/", false);
         assert!(params.contains(&"id".to_string()));
         assert!(params.contains(&"search".to_string()));
     }
 
     #[test]
-    fn discover_params_common_added() {
-        let params = discover_params("http://example.com/?id=1");
+    fn discover_params_with_existing_no_force() {
+        let params = discover_params("http://example.com/?id=1", false);
+        // URL already has params, no force -> only URL params
+        assert_eq!(params.len(), 1);
+        assert!(params.contains(&"id".to_string()));
+    }
+
+    #[test]
+    fn discover_params_with_existing_force() {
+        let params = discover_params("http://example.com/?id=1", true);
+        // URL has params but force=true -> URL params + common params
+        assert!(params.len() > 1);
+        assert!(params.contains(&"id".to_string()));
         assert!(params.contains(&"page".to_string()));
-        assert!(params.contains(&"search".to_string()));
-        assert!(params.contains(&"q".to_string()));
     }
 
     #[test]
     fn discover_params_no_duplicates() {
-        let params = discover_params("http://example.com/?id=1&id=2");
+        let params = discover_params("http://example.com/?id=1&id=2", false);
         let id_count = params.iter().filter(|p| *p == "id").count();
         assert_eq!(id_count, 1);
     }
 
     #[test]
     fn discover_params_invalid_url() {
-        let params = discover_params("not-a-url");
-        // Should still have common params
-        assert!(!params.is_empty());
-    }
-
-    #[test]
-    fn discover_params_always_has_common() {
-        let params = discover_params("http://any.site.com/path");
-        assert!(params.len() >= 19); // 19 common params
+        let params = discover_params("not-a-url", false);
+        assert!(params.len() >= 19);
     }
 
     // ── ScanResult ─────────────────────────────────────────────
@@ -309,6 +453,12 @@ mod tests {
             follow_redirects: true,
             max_redirect_depth: 3,
             enabled_checks: vec!["xss".into()],
+            method: "GET".into(),
+            data: None,
+            content_type: None,
+            discover_params: false,
+            cookie: None,
+            depth: 0,
         };
         let engine = ScanEngine::new(config).unwrap();
         assert_eq!(engine.config().max_concurrent_requests, 5);
@@ -323,8 +473,14 @@ mod tests {
             follow_redirects: false,
             max_redirect_depth: 1,
             enabled_checks: vec![],
+            method: "GET".into(),
+            data: None,
+            content_type: None,
+            discover_params: false,
+            cookie: None,
+            depth: 0,
         };
         let engine = ScanEngine::new(config).unwrap();
-        assert_eq!(engine.registry().len(), 5);
+        assert_eq!(engine.registry().len(), 6);
     }
 }

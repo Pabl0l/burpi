@@ -3,8 +3,10 @@ use reqwest::Client;
 
 use crate::shared::error::BurpResult;
 
+use super::crawler::ScanTarget;
 use super::findings::Finding;
 
+pub mod endpoints;
 pub mod headers;
 pub mod info_disc;
 pub mod redirect;
@@ -40,6 +42,33 @@ pub trait VulnerabilityCheck: Send + Sync {
     ) -> BurpResult<Vec<Finding>> {
         self.check(url, client).await
     }
+
+    /// Run the check against a full scan target (URL + method + body).
+    /// Default implementation delegates to check_with_params for GET targets.
+    async fn check_with_target(
+        &self,
+        target: &ScanTarget,
+        params: &[String],
+        client: &Client,
+    ) -> BurpResult<Vec<Finding>> {
+        if target.method == "POST" && target.body.as_deref().is_some_and(|b| !b.is_empty()) {
+            // For POST targets, extract param names from the body
+            let post_params: Vec<String> = target
+                .body
+                .as_deref()
+                .unwrap_or("")
+                .split('&')
+                .filter_map(|pair| {
+                    let key = pair.split('=').next()?;
+                    Some(urlencoding::decode(key).ok()?.to_string())
+                })
+                .collect();
+            self.check_with_params(&target.url, &post_params, client)
+                .await
+        } else {
+            self.check_with_params(&target.url, params, client).await
+        }
+    }
 }
 
 /// Registry of available vulnerability checks.
@@ -59,6 +88,7 @@ impl CheckRegistry {
         registry.register(Box::new(redirect::OpenRedirectCheck));
         registry.register(Box::new(headers::SecurityHeadersCheck));
         registry.register(Box::new(info_disc::InfoDisclosureCheck));
+        registry.register(Box::new(endpoints::EndpointDiscoveryCheck));
         registry
     }
 
@@ -287,15 +317,16 @@ mod tests {
     }
 
     #[test]
-    fn registry_with_defaults_has_5() {
+    fn registry_with_defaults_has_6() {
         let reg = CheckRegistry::with_defaults();
-        assert_eq!(reg.len(), 5);
+        assert_eq!(reg.len(), 6);
         let names: Vec<&str> = reg.list_checks().iter().map(|(n, _)| *n).collect();
         assert!(names.contains(&"xss"));
         assert!(names.contains(&"sqli"));
         assert!(names.contains(&"redirect"));
         assert!(names.contains(&"headers"));
         assert!(names.contains(&"info_disc"));
+        assert!(names.contains(&"endpoints"));
     }
 
     // ── Mock check behavior ────────────────────────────────────

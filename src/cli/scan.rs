@@ -13,8 +13,8 @@ pub struct ScanArgs {
     pub target: String,
 
     /// Checks a ejecutar, separados por coma.
-    /// Opciones: xss, sqli, redirect, headers, info_disc, all.
-    #[arg(long, default_value = "xss,sqli,redirect,headers,info_disc")]
+    /// Opciones: xss, sqli, redirect, headers, info_disc, endpoints, all.
+    #[arg(long, default_value = "xss,sqli,redirect,headers,info_disc,endpoints")]
     pub checks: String,
 
     /// Seguir redirects automáticamente.
@@ -52,4 +52,20 @@ pub struct ScanArgs {
     /// Filtrar por severidad mínima en output.
     #[arg(long)]
     pub severity: Option<String>,
+
+    /// HTTP method to use: GET, POST, PUT, PATCH.
+    #[arg(long, default_value = "GET")]
+    pub method: String,
+
+    /// Request body for POST/PUT/PATCH (supports [*] marker for intruder).
+    #[arg(short, long)]
+    pub data: Option<String>,
+
+    /// Custom Content-Type header for request body.
+    #[arg(long)]
+    pub content_type: Option<String>,
+
+    /// Force discovery of common parameters even if URL already has params.
+    #[arg(long)]
+    pub discover_params: bool,
 }

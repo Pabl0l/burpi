@@ -59,6 +59,28 @@ pub struct ScannerConfig {
     pub max_redirect_depth: u32,
     /// IDs de checks habilitados (e.g. ["xss", "sqli", "headers"]).
     pub enabled_checks: Vec<String>,
+    /// HTTP method to use for scanning (GET, POST, PUT, PATCH).
+    #[serde(default = "default_method")]
+    pub method: String,
+    /// Request body for POST/PUT/PATCH requests.
+    #[serde(default)]
+    pub data: Option<String>,
+    /// Custom Content-Type header for request body.
+    #[serde(default)]
+    pub content_type: Option<String>,
+    /// Force discovery of common params even if URL already has params.
+    #[serde(default)]
+    pub discover_params: bool,
+    /// Cookie header to include in all requests.
+    #[serde(default)]
+    pub cookie: Option<String>,
+    /// Crawl depth: 0 = only the given URL, 1+ = discover URLs up to that depth.
+    #[serde(default)]
+    pub depth: u32,
+}
+
+fn default_method() -> String {
+    "GET".into()
 }
 
 // ---------------------------------------------------------------------------
@@ -136,6 +158,12 @@ impl Default for BurpConfig {
                     "headers".into(),
                     "info_disc".into(),
                 ],
+                method: "GET".into(),
+                data: None,
+                content_type: None,
+                discover_params: false,
+                cookie: None,
+                depth: 0,
             },
             intruder: IntruderConfig {
                 max_threads: 10,

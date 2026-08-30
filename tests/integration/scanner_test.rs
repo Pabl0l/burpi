@@ -1,5 +1,5 @@
 use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, MockServer, ResponseTemplate, Request, Respond};
 
 use burpi_lib::core::scanner::checks::headers::SecurityHeadersCheck;
 use burpi_lib::core::scanner::checks::info_disc::InfoDisclosureCheck;
@@ -194,11 +194,32 @@ async fn info_disclosure_check_detects_directory_listing() {
 async fn xss_check_detects_reflected_payload() {
     let server = MockServer::start().await;
 
+    // Custom responder that reflects the `q` query parameter in the body
+    // so the baseline (no q) doesn't contain the payload, but requests with q do.
+    struct ReflectQ;
+    impl Respond for ReflectQ {
+        fn respond(&self, request: &Request) -> ResponseTemplate {
+            let url = request.url.clone();
+            let q = url
+                .query_pairs()
+                .find(|(k, _)| k == "q")
+                .map(|(_, v)| v.to_string())
+                .unwrap_or_default();
+            if q.is_empty() {
+                ResponseTemplate::new(200)
+                    .insert_header("Content-Type", "text/html; charset=utf-8")
+                    .set_body_string("<html><body>Search page</body></html>")
+            } else {
+                ResponseTemplate::new(200)
+                    .insert_header("Content-Type", "text/html; charset=utf-8")
+                    .set_body_string(format!("<html><body>Results: {q}</body></html>"))
+            }
+        }
+    }
+
     Mock::given(method("GET"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_string("Search results for: <script>alert('XSS')</script>"),
-        )
+        .and(path("/search"))
+        .respond_with(ReflectQ)
         .mount(&server)
         .await;
 
@@ -241,6 +262,12 @@ async fn scanner_engine_full_scan_with_mock() {
         follow_redirects: false,
         max_redirect_depth: 3,
         enabled_checks: vec!["headers".into(), "info_disc".into()],
+        method: "GET".into(),
+        data: None,
+        content_type: None,
+        discover_params: false,
+        cookie: None,
+        depth: 0,
     };
     let engine = burpi_lib::core::scanner::engine::ScanEngine::new(config).unwrap();
 

@@ -1,0 +1,66 @@
+use clap::Parser;
+use tracing_subscriber::{fmt, EnvFilter};
+
+use burpi_lib::cli::{Cli, Commands};
+use burpi_lib::commands;
+
+#[tokio::main]
+async fn main() {
+    let cli = Cli::parse();
+
+    // Setup logging basado en verbosidad
+    let log_level = if cli.quiet {
+        "error"
+    } else {
+        match cli.verbose {
+            0 => "warn",
+            1 => "info",
+            2 => "debug",
+            _ => "trace",
+        }
+    };
+
+    let _ = fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(log_level)),
+        )
+        .try_init();
+
+    // Banner (excepto en modo silencioso)
+    if !cli.quiet && cli.verbose == 0 {
+        print_banner();
+    }
+
+    // Dispatch del comando
+    let result = match cli.command {
+        Commands::Proxy(args) => commands::proxy::execute(args).await,
+        Commands::Repeater(args) => commands::repeater::execute(args).await,
+        Commands::Intruder(args) => commands::intruder::execute(args).await,
+        Commands::Scan(args) => commands::scan::execute(args).await,
+        Commands::Decoder(args) => commands::decoder::execute(args),
+        Commands::Report(args) => commands::report::execute(args),
+        Commands::Config(args) => commands::config::execute(args),
+    };
+
+    if let Err(e) = result {
+        eprintln!("[!] Error: {e}");
+        std::process::exit(1);
+    }
+}
+
+fn print_banner() {
+    println!(
+        r#"
+    ____             __ _
+   / __ \__   _____/ /(_)______
+  / / / / | / / _  / // / ___/
+ / /_/ /| |/ /  __/ // / /__
+/_____/ |___/\___/_//_/ \___/
+                            "#
+    );
+    println!(
+        "  Open-source web security toolkit v{}",
+        env!("CARGO_PKG_VERSION")
+    );
+    println!();
+}

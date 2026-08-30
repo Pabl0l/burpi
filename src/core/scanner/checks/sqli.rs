@@ -1,0 +1,492 @@
+use async_trait::async_trait;
+use reqwest::Client;
+
+use super::super::findings::{Confidence, Evidence, Finding, Severity, VulnerabilityType};
+use super::VulnerabilityCheck;
+use crate::shared::error::BurpResult;
+
+pub struct SqlInjectionCheck;
+
+pub const SQLI_ERROR_SIGNATURES: &[&str] = &[
+    "you have an error in your sql syntax",
+    "mysql_fetch",
+    "mysql_num_rows",
+    "pg_query",
+    "pg_exec",
+    "sqlite3::",
+    "ora-01756",
+    "microsoft oledb",
+    "odbc sql server",
+    "unclosed quotation mark",
+    "quoted string not properly terminated",
+    "sql command not properly ended",
+    "sql error",
+    "syntax error",
+    "unexpected end of sql command",
+    "invalid column name",
+    "column count doesn't match",
+];
+
+pub struct SqliPayload {
+    pub payload: &'static str,
+    pub description: &'static str,
+    pub error_keywords: &'static [&'static str],
+    pub is_time_based: bool,
+}
+
+pub const SQLI_PAYLOADS: &[SqliPayload] = &[
+    SqliPayload {
+        payload: "'",
+        description: "Single quote",
+        error_keywords: &["sql", "mysql", "syntax", "error", "query", "warning"],
+        is_time_based: false,
+    },
+    SqliPayload {
+        payload: "' OR '1'='1",
+        description: "OR tautology",
+        error_keywords: &["sql", "mysql", "syntax", "error", "query"],
+        is_time_based: false,
+    },
+    SqliPayload {
+        payload: "1' OR 1=1 --",
+        description: "Comment bypass",
+        error_keywords: &["sql", "mysql", "syntax", "error", "query"],
+        is_time_based: false,
+    },
+    SqliPayload {
+        payload: "1' UNION SELECT NULL--",
+        description: "UNION SELECT",
+        error_keywords: &["sql", "mysql", "syntax", "error", "query"],
+        is_time_based: false,
+    },
+    SqliPayload {
+        payload: "' OR SLEEP(5)--",
+        description: "MySQL SLEEP",
+        error_keywords: &[],
+        is_time_based: true,
+    },
+    SqliPayload {
+        payload: "'; WAITFOR DELAY '0:0:5'--",
+        description: "MSSQL WAITFOR",
+        error_keywords: &[],
+        is_time_based: true,
+    },
+    SqliPayload {
+        payload: "' OR pg_sleep(5)--",
+        description: "PostgreSQL pg_sleep",
+        error_keywords: &[],
+        is_time_based: true,
+    },
+    SqliPayload {
+        payload: "' AND 1=1--",
+        description: "True condition",
+        error_keywords: &[],
+        is_time_based: false,
+    },
+    SqliPayload {
+        payload: "' AND 1=2--",
+        description: "False condition",
+        error_keywords: &[],
+        is_time_based: false,
+    },
+];
+
+#[async_trait]
+impl VulnerabilityCheck for SqlInjectionCheck {
+    fn name(&self) -> &str {
+        "sqli"
+    }
+
+    fn description(&self) -> &str {
+        "Detects SQL Injection vulnerabilities (error-based, blind, time-based)"
+    }
+
+    fn vulnerability_types(&self) -> Vec<VulnerabilityType> {
+        vec![
+            VulnerabilityType::SqlInjection,
+            VulnerabilityType::SqlInjectionBlind,
+            VulnerabilityType::SqlInjectionTime,
+        ]
+    }
+
+    fn needs_params(&self) -> bool {
+        true
+    }
+
+    async fn check_with_params(
+        &self,
+        url: &str,
+        params: &[String],
+        client: &Client,
+    ) -> BurpResult<Vec<Finding>> {
+        let mut findings = Vec::new();
+
+        let _baseline = get_baseline(url, client).await;
+
+        for param in params {
+            for sqli_payload in SQLI_PAYLOADS {
+                let mut test_url = url::Url::parse(url)
+                    .map_err(|e| crate::shared::error::BurpError::InvalidInput(e.to_string()))?;
+
+                test_url
+                    .query_pairs_mut()
+                    .append_pair(param, sqli_payload.payload);
+
+                let start = std::time::Instant::now();
+                let response = client.get(test_url.as_str()).send().await;
+                let elapsed = start.elapsed();
+
+                if let Ok(resp) = response {
+                    let status = resp.status().as_u16();
+                    let body = resp.text().await.unwrap_or_default();
+                    let body_lower = body.to_lowercase();
+
+                    // Time-based detection
+                    if sqli_payload.is_time_based && elapsed.as_secs() >= 4 {
+                        findings.push(
+                            Finding::new(
+                                VulnerabilityType::SqlInjectionTime,
+                                Severity::Critical,
+                                Confidence::Firm,
+                                format!("Time-based SQL Injection in parameter '{}'", param),
+                                url.to_string(),
+                                Evidence {
+                                    request: format!(
+                                        "GET {}?{}={}",
+                                        url, param, sqli_payload.payload
+                                    ),
+                                    response: format!(
+                                        "Response time: {}ms (baseline: ~0ms)",
+                                        elapsed.as_millis()
+                                    ),
+                                    response_snippet: None,
+                                    payload: Some(sqli_payload.payload.to_string()),
+                                    highlighting: None,
+                                },
+                            )
+                            .with_parameter(param)
+                            .with_description(&format!(
+                                "The parameter '{}' is vulnerable to time-based blind SQL injection. \
+                                 Response was delayed by {}ms after injecting '{}'.",
+                                param,
+                                elapsed.as_millis(),
+                                sqli_payload.description
+                            ))
+                            .with_remediation(
+                                "Use parameterized queries (prepared statements). \
+                                 Never concatenate user input into SQL queries. \
+                                 Implement input validation.",
+                            )
+                            .with_cwe("CWE-89")
+                            .with_cvss(9.8),
+                        );
+                        continue;
+                    }
+
+                    // Error-based detection
+                    let has_error_keyword = sqli_payload
+                        .error_keywords
+                        .iter()
+                        .any(|kw| body_lower.contains(kw));
+                    let has_sql_error = SQLI_ERROR_SIGNATURES
+                        .iter()
+                        .any(|sig| body_lower.contains(sig));
+
+                    if has_error_keyword || has_sql_error {
+                        let error_snippet = extract_error_snippet(&body);
+
+                        findings.push(
+                            Finding::new(
+                                VulnerabilityType::SqlInjection,
+                                Severity::Critical,
+                                Confidence::Firm,
+                                format!("SQL Injection in parameter '{}'", param),
+                                url.to_string(),
+                                Evidence {
+                                    request: format!(
+                                        "GET {}?{}={}",
+                                        url, param, sqli_payload.payload
+                                    ),
+                                    response: format!("{} {}", status, error_snippet),
+                                    response_snippet: Some(error_snippet),
+                                    payload: Some(sqli_payload.payload.to_string()),
+                                    highlighting: None,
+                                },
+                            )
+                            .with_parameter(param)
+                            .with_description(&format!(
+                                "The parameter '{}' is vulnerable to error-based SQL injection. \
+                                 Error message: {}",
+                                param, sqli_payload.description
+                            ))
+                            .with_remediation(
+                                "Use parameterized queries (prepared statements). \
+                                 Implement proper error handling that doesn't expose SQL errors. \
+                                 Use an ORM or query builder.",
+                            )
+                            .with_cwe("CWE-89")
+                            .with_cvss(9.8),
+                        );
+                    }
+                }
+            }
+
+            // Boolean-based blind detection
+            let true_response = send_with_param(url, param, "' AND 1=1--", client).await;
+            let false_response = send_with_param(url, param, "' AND 1=2--", client).await;
+
+            if let (Some(true_body), Some(false_body)) = (true_response, false_response) {
+                if true_body != false_body && true_body.len() != false_body.len() {
+                    let length_diff = (true_body.len() as f64 - false_body.len() as f64).abs();
+                    if length_diff > 10.0 {
+                        findings.push(
+                            Finding::new(
+                                VulnerabilityType::SqlInjectionBlind,
+                                Severity::High,
+                                Confidence::Tentative,
+                                format!(
+                                    "Boolean-based blind SQL Injection in parameter '{}'",
+                                    param
+                                ),
+                                url.to_string(),
+                                Evidence {
+                                    request: format!("GET {}?{}=' AND 1=1--", url, param),
+                                    response: format!(
+                                        "True response length: {}, False response length: {}",
+                                        true_body.len(),
+                                        false_body.len()
+                                    ),
+                                    response_snippet: None,
+                                    payload: Some("' AND 1=1--".to_string()),
+                                    highlighting: None,
+                                },
+                            )
+                            .with_parameter(param)
+                            .with_remediation("Use parameterized queries.")
+                            .with_cwe("CWE-89")
+                            .with_cvss(8.6),
+                        );
+                    }
+                }
+            }
+        }
+
+        Ok(findings)
+    }
+
+    async fn check(&self, _url: &str, _client: &Client) -> BurpResult<Vec<Finding>> {
+        Ok(Vec::new())
+    }
+}
+
+async fn get_baseline(url: &str, client: &Client) -> String {
+    match client.get(url).send().await {
+        Ok(resp) => resp.text().await.unwrap_or_default(),
+        Err(_) => String::new(),
+    }
+}
+
+async fn send_with_param(url: &str, param: &str, payload: &str, client: &Client) -> Option<String> {
+    let mut test_url = url::Url::parse(url).ok()?;
+    test_url.query_pairs_mut().append_pair(param, payload);
+
+    let resp = client.get(test_url.as_str()).send().await.ok()?;
+    resp.text().await.ok()
+}
+
+pub fn extract_error_snippet(body: &str) -> String {
+    for line in body.lines() {
+        let lower = line.to_lowercase();
+        if SQLI_ERROR_SIGNATURES.iter().any(|sig| lower.contains(sig)) {
+            return line.trim().to_string();
+        }
+    }
+    body.chars().take(200).collect()
+}
+
+pub fn detect_sqli_error(body: &str) -> bool {
+    let lower = body.to_lowercase();
+    SQLI_ERROR_SIGNATURES.iter().any(|sig| lower.contains(sig))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // ── SqlInjectionCheck metadata ─────────────────────────────
+
+    #[test]
+    fn sqli_check_name() {
+        let check = SqlInjectionCheck;
+        assert_eq!(check.name(), "sqli");
+    }
+
+    #[test]
+    fn sqli_check_description() {
+        let check = SqlInjectionCheck;
+        assert!(!check.description().is_empty());
+    }
+
+    #[test]
+    fn sqli_check_vuln_types() {
+        let check = SqlInjectionCheck;
+        let types = check.vulnerability_types();
+        assert_eq!(types.len(), 3);
+        assert!(types.contains(&VulnerabilityType::SqlInjection));
+        assert!(types.contains(&VulnerabilityType::SqlInjectionBlind));
+        assert!(types.contains(&VulnerabilityType::SqlInjectionTime));
+    }
+
+    #[test]
+    fn sqli_check_needs_params() {
+        let check = SqlInjectionCheck;
+        assert!(check.needs_params());
+    }
+
+    // ── SQLI_ERROR_SIGNATURES ──────────────────────────────────
+
+    #[test]
+    fn error_signatures_non_empty() {
+        assert!(!SQLI_ERROR_SIGNATURES.is_empty());
+    }
+
+    #[test]
+    fn error_signatures_are_lowercase() {
+        for sig in SQLI_ERROR_SIGNATURES {
+            assert_eq!(sig, &sig.to_lowercase());
+        }
+    }
+
+    // ── detect_sqli_error ──────────────────────────────────────
+
+    #[test]
+    fn detect_sqli_error_mysql() {
+        let body = "You have an error in your SQL syntax near 'test'";
+        assert!(detect_sqli_error(body));
+    }
+
+    #[test]
+    fn detect_sqli_error_postgres() {
+        let body = "ERROR: pg_query(): query failed";
+        assert!(detect_sqli_error(body));
+    }
+
+    #[test]
+    fn detect_sqli_error_oracle() {
+        let body = "ORA-01756: quoted string not properly terminated";
+        assert!(detect_sqli_error(body));
+    }
+
+    #[test]
+    fn detect_sqli_error_mssql() {
+        let body = "Unclosed quotation mark after the character string";
+        assert!(detect_sqli_error(body));
+    }
+
+    #[test]
+    fn detect_sqli_error_sqlite() {
+        let body = "sqlite3::query error";
+        assert!(detect_sqli_error(body));
+    }
+
+    #[test]
+    fn detect_sqli_error_case_insensitive() {
+        let body = "You Have An Error In Your SQL Syntax";
+        assert!(detect_sqli_error(body));
+    }
+
+    #[test]
+    fn detect_sqli_error_not_found() {
+        let body = "Hello world, everything is fine";
+        assert!(!detect_sqli_error(body));
+    }
+
+    #[test]
+    fn detect_sqli_error_empty() {
+        assert!(!detect_sqli_error(""));
+    }
+
+    // ── extract_error_snippet ──────────────────────────────────
+
+    #[test]
+    fn extract_error_snippet_finds_line() {
+        let body = "Normal HTML\nYou have an error in your SQL syntax\nMore HTML";
+        let snippet = extract_error_snippet(body);
+        assert!(snippet.contains("error in your SQL syntax"));
+    }
+
+    #[test]
+    fn extract_error_snippet_returns_first_match() {
+        let body = "line1\nmysql_fetch error\nanother mysql_fetch";
+        let snippet = extract_error_snippet(body);
+        assert!(snippet.contains("mysql_fetch"));
+    }
+
+    #[test]
+    fn extract_error_snippet_no_match_truncates() {
+        let body = "A".repeat(300);
+        let snippet = extract_error_snippet(&body);
+        assert_eq!(snippet.len(), 200);
+    }
+
+    #[test]
+    fn extract_error_snippet_empty_body() {
+        let snippet = extract_error_snippet("");
+        assert!(snippet.is_empty());
+    }
+
+    #[test]
+    fn extract_error_snippet_trims_whitespace() {
+        let body = "  You have an error in your SQL syntax  ";
+        let snippet = extract_error_snippet(body);
+        assert!(!snippet.starts_with(' '));
+        assert!(!snippet.ends_with(' '));
+    }
+
+    // ── SQLI_PAYLOADS ──────────────────────────────────────────
+
+    #[test]
+    fn sqli_payloads_non_empty() {
+        assert!(!SQLI_PAYLOADS.is_empty());
+    }
+
+    #[test]
+    fn sqli_payloads_have_descriptions() {
+        for p in SQLI_PAYLOADS {
+            assert!(!p.description.is_empty());
+        }
+    }
+
+    #[test]
+    fn sqli_payloads_time_based_marked() {
+        let time_based: Vec<&str> = SQLI_PAYLOADS
+            .iter()
+            .filter(|p| p.is_time_based)
+            .map(|p| p.payload)
+            .collect();
+        assert!(time_based.contains(&"' OR SLEEP(5)--"));
+        assert!(time_based.contains(&"'; WAITFOR DELAY '0:0:5'--"));
+        assert!(time_based.contains(&"' OR pg_sleep(5)--"));
+    }
+
+    #[test]
+    fn sqli_payloads_have_keywords_or_are_time_based_or_boolean() {
+        for p in SQLI_PAYLOADS {
+            assert!(
+                !p.error_keywords.is_empty() || p.is_time_based || p.payload.contains("AND"),
+                "Payload '{}' has no error keywords, is not time-based, and is not boolean",
+                p.payload
+            );
+        }
+    }
+
+    // ── check() without params returns empty ───────────────────
+
+    #[tokio::test]
+    async fn sqli_check_without_params_returns_empty() {
+        let check = SqlInjectionCheck;
+        let client = Client::new();
+        let findings = check.check("http://example.com", &client).await.unwrap();
+        assert!(findings.is_empty());
+    }
+}

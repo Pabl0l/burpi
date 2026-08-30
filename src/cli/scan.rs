@@ -1,0 +1,55 @@
+use clap::Args;
+use std::path::PathBuf;
+
+/// Escaneo automático de vulnerabilidades.
+///
+/// Analiza el target contra múltiples checks de seguridad (XSS, SQLi,
+/// Open Redirect, Headers, Info Disclosure) y reporta findings con
+/// severidad, evidencia, y recomendaciones de remediation.
+#[derive(Args)]
+pub struct ScanArgs {
+    /// Target URL a escanear.
+    #[arg(short, long)]
+    pub target: String,
+
+    /// Checks a ejecutar, separados por coma.
+    /// Opciones: xss, sqli, redirect, headers, info_disc, all.
+    #[arg(long, default_value = "xss,sqli,redirect,headers,info_disc")]
+    pub checks: String,
+
+    /// Seguir redirects automáticamente.
+    #[arg(long)]
+    pub follow_redirects: bool,
+
+    /// Cookies para requests autenticados (formato: "name1=value1; name2=value2").
+    #[arg(long)]
+    pub cookie: Option<String>,
+
+    /// Archivo con request raw para autenticación (se envía primero).
+    #[arg(long)]
+    pub auth_request: Option<PathBuf>,
+
+    /// Número máximo de requests concorrentes.
+    #[arg(long, default_value_t = 10)]
+    pub concurrency: usize,
+
+    /// Timeout por request individual en milisegundos.
+    #[arg(long, default_value_t = 10_000)]
+    pub timeout: u64,
+
+    /// Guardar findings a archivo JSON.
+    #[arg(short, long)]
+    pub output: Option<PathBuf>,
+
+    /// User-Agent personalizado para los requests.
+    #[arg(long)]
+    pub user_agent: Option<String>,
+
+    /// Profundidad máxima de crawling (0 = solo URL dada).
+    #[arg(long, default_value_t = 0)]
+    pub depth: u32,
+
+    /// Filtrar por severidad mínima en output.
+    #[arg(long)]
+    pub severity: Option<String>,
+}

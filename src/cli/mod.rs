@@ -1,5 +1,6 @@
 pub mod config;
 pub mod decoder;
+pub mod interactive;
 pub mod intruder;
 pub mod proxy;
 pub mod repeater;
@@ -31,7 +32,7 @@ pub struct Cli {
     pub quiet: bool,
 
     #[command(subcommand)]
-    pub command: Commands,
+    pub command: Option<Commands>,
 }
 
 #[derive(Subcommand)]
@@ -71,7 +72,7 @@ mod tests {
     #[test]
     fn parse_proxy_defaults() {
         let cli = Cli::try_parse_from(["burpi", "proxy"]).unwrap();
-        match cli.command {
+        match cli.command.unwrap() {
             Commands::Proxy(args) => {
                 assert_eq!(args.listen, "127.0.0.1");
                 assert_eq!(args.port, 8080);
@@ -95,7 +96,7 @@ mod tests {
             "socks5://127.0.0.1:9050",
         ])
         .unwrap();
-        match cli.command {
+        match cli.command.unwrap() {
             Commands::Proxy(args) => {
                 assert_eq!(args.listen, "0.0.0.0");
                 assert_eq!(args.port, 9090);
@@ -121,7 +122,7 @@ mod tests {
             "Content-Type: application/json",
         ])
         .unwrap();
-        match cli.command {
+        match cli.command.unwrap() {
             Commands::Repeater(args) => {
                 assert_eq!(args.target, "https://example.com");
                 assert_eq!(args.method, "POST");
@@ -145,7 +146,7 @@ mod tests {
             "20",
         ])
         .unwrap();
-        match cli.command {
+        match cli.command.unwrap() {
             Commands::Scan(args) => {
                 assert_eq!(args.target, "https://example.com");
                 assert_eq!(args.checks, "xss,sqli,headers");
@@ -166,7 +167,7 @@ mod tests {
             "hello%20world",
         ])
         .unwrap();
-        match cli.command {
+        match cli.command.unwrap() {
             Commands::Decoder(args) => {
                 assert_eq!(args.input, "hello%20world");
                 assert!(!args.encode);
@@ -181,7 +182,7 @@ mod tests {
             "burpi", "decoder", "--mode", "base64", "--input", "test", "--encode",
         ])
         .unwrap();
-        match cli.command {
+        match cli.command.unwrap() {
             Commands::Decoder(args) => {
                 assert!(args.encode);
             }
@@ -202,7 +203,7 @@ mod tests {
             "sniper",
         ])
         .unwrap();
-        match cli.command {
+        match cli.command.unwrap() {
             Commands::Intruder(args) => {
                 assert_eq!(args.target, "http://x.com/?id=§");
                 assert!(args.wordlist.is_some());
@@ -224,7 +225,7 @@ mod tests {
             "cluster-bomb",
         ])
         .unwrap();
-        match cli.command {
+        match cli.command.unwrap() {
             Commands::Intruder(args) => {
                 assert_eq!(args.payloads, Some("1,2,3,4,5".into()));
             }
@@ -244,7 +245,7 @@ mod tests {
     #[test]
     fn parse_config_show() {
         let cli = Cli::try_parse_from(["burpi", "config", "show"]).unwrap();
-        match cli.command {
+        match cli.command.unwrap() {
             Commands::Config(args) => match args.action {
                 config::ConfigAction::Show => {}
                 _ => panic!("Expected Show action"),
@@ -256,7 +257,7 @@ mod tests {
     #[test]
     fn parse_config_init() {
         let cli = Cli::try_parse_from(["burpi", "config", "init", "-o", "custom.toml"]).unwrap();
-        match cli.command {
+        match cli.command.unwrap() {
             Commands::Config(args) => match args.action {
                 config::ConfigAction::Init { output } => {
                     assert_eq!(output, PathBuf::from("custom.toml"));
@@ -280,7 +281,7 @@ mod tests {
             "high",
         ])
         .unwrap();
-        match cli.command {
+        match cli.command.unwrap() {
             Commands::Report(args) => {
                 assert_eq!(args.input, PathBuf::from("findings.json"));
                 assert_eq!(args.format, report::ReportFormat::Html);
@@ -288,5 +289,11 @@ mod tests {
             }
             _ => panic!("Expected Report command"),
         }
+    }
+
+    #[test]
+    fn parse_no_subcommand_returns_none() {
+        let cli = Cli::try_parse_from(["burpi"]).unwrap();
+        assert!(cli.command.is_none());
     }
 }

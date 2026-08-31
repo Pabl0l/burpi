@@ -76,6 +76,7 @@ dirs = "5"
 urlencoding = "2"
 parking_lot = "0.12"
 scraper = "0.22"
+dialoguer = { version = "0.11", features = ["fuzzy-select"] }
 
 [dev-dependencies]
 mockall = "0.12"

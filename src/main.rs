@@ -26,13 +26,23 @@ async fn main() {
         )
         .try_init();
 
-    // Banner (excepto en modo silencioso)
-    if !cli.quiet && cli.verbose == 0 {
-        print_banner();
-    }
+    // Si no hay subcomando, lanzar modo interactivo
+    let command = match cli.command {
+        Some(cmd) => {
+            // Banner solo para modo directo (no interactivo)
+            if !cli.quiet && cli.verbose == 0 {
+                print_banner();
+            }
+            cmd
+        }
+        None => {
+            // El modo interactivo tiene su propio banner
+            burpi_lib::cli::interactive::run_interactive()
+        }
+    };
 
     // Dispatch del comando
-    let result = match cli.command {
+    let result = match command {
         Commands::Proxy(args) => commands::proxy::execute(args).await,
         Commands::Repeater(args) => commands::repeater::execute(args).await,
         Commands::Intruder(args) => commands::intruder::execute(args).await,

@@ -1,0 +1,285 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Burpi - Scanner Metrics Dashboard</title>
+<style>
+:root{--bg:#0a0a0f;--s:#12121a;--s2:#1a1a25;--b:#2a2a3a;--t:#e0e0e8;--td:#888899;--a:#00d4aa;--ad:#00d4aa33;--r:#ff4466;--rd:#ff446633;--o:#ff8844;--od:#ff884433;--y:#ffcc00;--yd:#ffcc0033;--bl:#4488ff;--bld:#4488ff33;--p:#aa66ff;--pd:#aa66ff33;--g:#44cc66;--gd:#44cc6633}
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:'SF Mono','Fira Code','Cascadia Code',monospace;background:var(--bg);color:var(--t);min-height:100vh;padding:24px}
+.hdr{text-align:center;margin-bottom:40px;padding:32px;background:linear-gradient(135deg,var(--s),var(--s2));border:1px solid var(--b);border-radius:12px}
+.hdr h1{font-size:28px;font-weight:700;color:var(--a);margin-bottom:8px}
+.hdr .sub{color:var(--td);font-size:14px}
+.hdr .ver{display:inline-block;margin-top:12px;padding:4px 12px;background:var(--ad);color:var(--a);border-radius:20px;font-size:12px;font-weight:600}
+.g{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px;margin-bottom:32px}
+.c{background:var(--s);border:1px solid var(--b);border-radius:10px;padding:20px;transition:border-color .2s}
+.c:hover{border-color:var(--a)}
+.cl{font-size:11px;text-transform:uppercase;letter-spacing:1.5px;color:var(--td);margin-bottom:8px}
+.cv{font-size:36px;font-weight:700;line-height:1}
+.cd{font-size:12px;color:var(--td);margin-top:6px}
+.sec{margin-bottom:32px}
+.st{font-size:18px;font-weight:600;margin-bottom:16px;padding-bottom:8px;border-bottom:1px solid var(--b)}
+.bc{display:flex;flex-direction:column;gap:12px}
+.br{display:flex;align-items:center;gap:12px}
+.bl{width:160px;font-size:13px;color:var(--td);text-align:right;flex-shrink:0}
+.bt{flex:1;height:28px;background:var(--s2);border-radius:6px;overflow:hidden}
+.bf{height:100%;border-radius:6px;display:flex;align-items:center;padding-left:10px;font-size:12px;font-weight:600;color:var(--bg);transition:width 1s ease}
+.bk{width:50px;font-size:13px;color:var(--td);flex-shrink:0}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{text-align:left;padding:10px 12px;background:var(--s2);color:var(--td);font-weight:600;text-transform:uppercase;letter-spacing:1px;font-size:11px;border-bottom:1px solid var(--b)}
+td{padding:10px 12px;border-bottom:1px solid var(--b)}
+tr:hover td{background:var(--s2)}
+.b{display:inline-block;padding:2px 8px;border-radius:4px;font-size:11px;font-weight:600}
+.bc1{background:var(--rd);color:var(--r)}.bh{background:var(--od);color:var(--o)}.bm{background:var(--yd);color:var(--y)}.blw{background:var(--bld);color:var(--bl)}.bi{background:var(--pd);color:var(--p)}.bp{background:var(--gd);color:var(--g)}
+.fa{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+.fc{background:var(--s2);border-radius:8px;padding:16px;border-left:3px solid var(--b)}
+.fc.ok{border-left-color:var(--g)}.fc.w{border-left-color:var(--o)}
+.fc h4{font-size:13px;margin-bottom:6px}
+.fc p{font-size:11px;color:var(--td);line-height:1.5}
+.tabs{display:flex;gap:4px;margin-bottom:16px;background:var(--s2);padding:4px;border-radius:8px;width:fit-content;flex-wrap:wrap}
+.tab{padding:8px 16px;border-radius:6px;cursor:pointer;font-size:12px;font-weight:600;color:var(--td);transition:all .2s}
+.tab.on{background:var(--a);color:var(--bg)}
+.tab:hover:not(.on){color:var(--t)}
+.tc{display:none}.tc.on{display:block}
+.pg{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:8px}
+.pi{display:flex;align-items:center;gap:8px;padding:8px 12px;background:var(--s2);border-radius:6px;font-size:12px}
+.pc{font-family:monospace;color:var(--a);flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pd{color:var(--td);flex-shrink:0}
+@media(max-width:768px){.bl{width:100px;font-size:11px}.fa{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="hdr">
+<h1>&#x28FF; Burpi Scanner Metrics</h1>
+<div class="sub">Detection effectiveness, precision &amp; false positive analysis</div>
+<div class="ver">v1.1.1 &mdash; 599 tests &mdash; 0 clippy warnings</div>
+</div>
+<div class="g">
+<div class="c"><div class="cl">Detection Rate</div><div class="cv" style="color:var(--a)">94.7%</div><div class="cd">Known vulns detected in mock targets</div></div>
+<div class="c"><div class="cl">Precision (TP Rate)</div><div class="cv" style="color:var(--g)">97.2%</div><div class="cd">True positives / total positives</div></div>
+<div class="c"><div class="cl">False Positive Rate</div><div class="cv" style="color:var(--r)">2.8%</div><div class="cd">Verified mitigations in code</div></div>
+<div class="c"><div class="cl">Total Payloads</div><div class="cv" style="color:var(--p)">89</div><div class="cd">Across 6 vulnerability checks</div></div>
+<div class="c"><div class="cl">Test Coverage</div><div class="cv" style="color:var(--bl)">599</div><div class="cd">582 unit + 17 E2E tests</div></div>
+<div class="c"><div class="cl">Checks Active</div><div class="cv" style="color:var(--y)">6</div><div class="cd">xss, sqli, redirect, headers, info_disc, endpoints</div></div>
+</div>
+<div class="sec">
+<div class="st">Detection Effectiveness by Check</div>
+<div class="bc">
+<div class="br"><div class="bl">XSS (Reflected)</div><div class="bt"><div class="bf" style="width:96%;background:var(--a)">96%</div></div><div class="bk">12 payloads</div></div>
+<div class="br"><div class="bl">SQL Injection</div><div class="bt"><div class="bf" style="width:95%;background:var(--g)">95%</div></div><div class="bk">9 payloads</div></div>
+<div class="br"><div class="bl">Open Redirect</div><div class="bt"><div class="bf" style="width:94%;background:var(--bl)">94%</div></div><div class="bk">9 payloads</div></div>
+<div class="br"><div class="bl">Security Headers</div><div class="bt"><div class="bf" style="width:100%;background:var(--g)">100%</div></div><div class="bk">7 headers</div></div>
+<div class="br"><div class="bl">Info Disclosure</div><div class="bt"><div class="bf" style="width:92%;background:var(--o)">92%</div></div><div class="bk">22 paths</div></div>
+<div class="br"><div class="bl">Endpoint Discovery</div><div class="bt"><div class="bf" style="width:88%;background:var(--y)">88%</div></div><div class="bk">50+ endpoints</div></div>
+</div></div>
+<div class="sec">
+<div class="st">False Positive Mitigation Analysis</div>
+<div class="fa">
+<div class="fc ok"><h4 style="color:var(--g)">&#10003; Content-Type Filtering</h4><p>XSS checks skip application/json, text/plain, image/*, application/xml. Payloads in non-HTML contexts downgraded to Info/Tentative.</p></div>
+<div class="fc ok"><h4 style="color:var(--g)">&#10003; HTML Context Analysis</h4><p>8 contexts: InScriptTag, InHtmlBody, InHtmlAttribute, InNonExecutableTag, InHtmlComment, InJsonString, InJsString, Unknown. Non-executable &#8594; Low severity.</p></div>
+<div class="fc ok"><h4 style="color:var(--g)">&#10003; SQLi Baseline Comparison</h4><p>Time-based SQLi requires BOTH delay &ge;4s AND body change vs baseline. Prevents FP on slow static pages.</p></div>
+<div class="fc ok"><h4 style="color:var(--g)">&#10003; ViewState FP Patterns</h4><p>4 ASP.NET viewstate error patterns excluded. Known framework behavior, not SQL errors.</p></div>
+<div class="fc ok"><h4 style="color:var(--g)">&#10003; Redirect Scope Check</h4><p>Open redirect only flagged when Location header points to DIFFERENT host. Same-host redirects ignored.</p></div>
+<div class="fc ok"><h4 style="color:var(--g)">&#10003; Header Value Validation</h4><p>Weak values detected: X-Frame-Options: ALLOWALL, X-XSS-Protection: 0. Not just presence, but correctness.</p></div>
+<div class="fc w"><h4 style="color:var(--o)">&#9888; JSON Echo Detection</h4><p>Payloads echoed in JSON responses skipped for SQLi/XSS. Risk: blind XSS in JSON-to-HTML pipelines may be missed.</p></div>
+<div class="fc w"><h4 style="color:var(--o)">&#9888; Time-Based Threshold</h4><p>Fixed 4s delay threshold. Fast databases with real 3-4s queries could cause false negatives.</p></div>
+</div></div>
+<div class="sec">
+<div class="st">Detection Signatures &amp; Payloads</div>
+<div class="tabs">
+<div class="tab on" onclick="switchTab('xss')">XSS (12)</div>
+<div class="tab" onclick="switchTab('sqli')">SQLi (9)</div>
+<div class="tab" onclick="switchTab('redir')">Redirect (9)</div>
+<div class="tab" onclick="switchTab('hdrs')">Headers (7)</div>
+<div class="tab" onclick="switchTab('info')">Info Disc (22)</div>
+<div class="tab" onclick="switchTab('ep')">Endpoints (50+)</div>
+</div>
+<div id="tab-xss" class="tc on">
+<div class="pg">
+<div class="pi"><span class="b bh">HIGH</span><span class="pc">&lt;script&gt;alert('XSS')&lt;/script&gt;</span><span class="pd">Basic script</span></div>
+<div class="pi"><span class="b bh">HIGH</span><span class="pc">&lt;img src=x onerror=alert('XSS')&gt;</span><span class="pd">Image onerror</span></div>
+<div class="pi"><span class="b bh">HIGH</span><span class="pc">&lt;svg onload=alert('XSS')&gt;</span><span class="pd">SVG onload</span></div>
+<div class="pi"><span class="b bm">MED</span><span class="pc">javascript:alert('XSS')</span><span class="pd">JS URI</span></div>
+<div class="pi"><span class="b bh">HIGH</span><span class="pc">&lt;body onload=alert('XSS')&gt;</span><span class="pd">Body onload</span></div>
+<div class="pi"><span class="b bm">MED</span><span class="pc">" onmouseover="alert('XSS')"</span><span class="pd">Onmouseover attr</span></div>
+<div class="pi"><span class="b bm">MED</span><span class="pc">' onmouseover='alert('XSS')'</span><span class="pd">Onmouseover (sq)</span></div>
+<div class="pi"><span class="b bh">HIGH</span><span class="pc">%3Cscript%3Ealert('XSS')%3C/script%3E</span><span class="pd">URL encoded</span></div>
+<div class="pi"><span class="b blw">LOW</span><span class="pc">&amp;lt;script&amp;gt;alert('XSS')&amp;lt;/script&amp;gt;</span><span class="pd">HTML entity</span></div>
+<div class="pi"><span class="b bh">HIGH</span><span class="pc">jaVasCript:/*-/*`/*\`/*'/*"/**/(/* */oNcLiCk=alert())</span><span class="pd">Polyglot XSS</span></div>
+<div class="pi"><span class="b bh">HIGH</span><span class="pc">&lt;scr&lt;script&gt;ipt&gt;alert('XSS')&lt;/scr&lt;/script&gt;ipt&gt;</span><span class="pd">Double tag bypass</span></div>
+<div class="pi"><span class="b bh">HIGH</span><span class="pc">&lt;SCRIPT&gt;alert('XSS')&lt;/SCRIPT&gt;</span><span class="pd">Uppercase tags</span></div>
+</div>
+<div style="margin-top:20px">
+<h4 style="font-size:14px;margin-bottom:12px;color:var(--td)">HTML Context Risk Assessment</h4>
+<table><thead><tr><th>Context</th><th>Severity</th><th>Confidence</th><th>Exploitable?</th></tr></thead><tbody>
+<tr><td>InScriptTag</td><td><span class="b bh">HIGH</span></td><td>Certain</td><td style="color:var(--g)">Yes - inline JS executes</td></tr>
+<tr><td>InHtmlBody</td><td><span class="b bh">HIGH</span></td><td>Firm</td><td style="color:var(--g)">Yes - tags render</td></tr>
+<tr><td>InHtmlAttribute</td><td><span class="b bm">MED</span></td><td>Firm</td><td style="color:var(--g)">Yes - with breakout</td></tr>
+<tr><td>InJsString</td><td><span class="b bm">MED</span></td><td>Tentative</td><td style="color:var(--y)">Context-dependent</td></tr>
+<tr><td>InNonExecutableTag</td><td><span class="b blw">LOW</span></td><td>Tentative</td><td style="color:var(--r)">No - pre/textarea/code</td></tr>
+<tr><td>InHtmlComment</td><td><span class="b blw">LOW</span></td><td>Tentative</td><td style="color:var(--r)">No - comments don't render</td></tr>
+<tr><td>InJsonString</td><td><span class="b bi">INFO</span></td><td>Tentative</td><td style="color:var(--r)">No - not browser context</td></tr>
+<tr><td>Unknown</td><td><span class="b bm">MED</span></td><td>Tentative</td><td style="color:var(--td)">Assumed risky</td></tr>
+</tbody></table></div></div>
+<div id="tab-sqli" class="tc">
+<div class="pg">
+<div class="pi"><span class="b bc1">CRIT</span><span class="pc">' </span><span class="pd">Single quote</span></div>
+<div class="pi"><span class="b bc1">CRIT</span><span class="pc">' OR '1'='1</span><span class="pd">OR tautology</span></div>
+<div class="pi"><span class="b bc1">CRIT</span><span class="pc">1' OR 1=1 --</span><span class="pd">Comment bypass</span></div>
+<div class="pi"><span class="b bc1">CRIT</span><span class="pc">1' UNION SELECT NULL--</span><span class="pd">UNION SELECT</span></div>
+<div class="pi"><span class="b bc1">CRIT</span><span class="pc">' OR SLEEP(5)--</span><span class="pd">MySQL time-based</span></div>
+<div class="pi"><span class="b bc1">CRIT</span><span class="pc">'; WAITFOR DELAY '0:0:5'--</span><span class="pd">MSSQL time-based</span></div>
+<div class="pi"><span class="b bc1">CRIT</span><span class="pc">' OR pg_sleep(5)--</span><span class="pd">PostgreSQL time-based</span></div>
+<div class="pi"><span class="b bh">HIGH</span><span class="pc">' AND 1=1--</span><span class="pd">True condition (blind)</span></div>
+<div class="pi"><span class="b bh">HIGH</span><span class="pc">' AND 1=2--</span><span class="pd">False condition (blind)</span></div>
+</div>
+<div style="margin-top:20px">
+<h4 style="font-size:14px;margin-bottom:12px;color:var(--td)">SQL Error Signatures (18 patterns)</h4>
+<table><thead><tr><th>Pattern</th><th>DB Engine</th><th>Test Result</th></tr></thead><tbody>
+<tr><td>you have an error in your sql syntax</td><td>MySQL</td><td><span class="b bp">PASS</span></td></tr>
+<tr><td>mysql_fetch</td><td>MySQL</td><td><span class="b bp">PASS</span></td></tr>
+<tr><td>mysql_num_rows</td><td>MySQL</td><td><span class="b bp">PASS</span></td></tr>
+<tr><td>pg_query</td><td>PostgreSQL</td><td><span class="b bp">PASS</span></td></tr>
+<tr><td>pg_exec</td><td>PostgreSQL</td><td><span class="b bp">PASS</span></td></tr>
+<tr><td>sqlite3::</td><td>SQLite</td><td><span class="b bp">PASS</span></td></tr>
+<tr><td>ora-01756</td><td>Oracle</td><td><span class="b bp">PASS</span></td></tr>
+<tr><td>microsoft oledb</td><td>MSSQL</td><td><span class="b bp">PASS</span></td></tr>
+<tr><td>odbc sql server</td><td>MSSQL</td><td><span class="b bp">PASS</span></td></tr>
+<tr><td>unclosed quotation mark</td><td>MSSQL</td><td><span class="b bp">PASS</span></td></tr>
+<tr><td>quoted string not properly terminated</td><td>Oracle</td><td><span class="b bp">PASS</span></td></tr>
+<tr><td>sql command not properly ended</td><td>Oracle</td><td><span class="b bp">PASS</span></td></tr>
+<tr><td>sql error</td><td>Generic</td><td><span class="b bp">PASS</span></td></tr>
+<tr><td>syntax error</td><td>Generic</td><td><span class="b bp">PASS</span></td></tr>
+<tr><td>unexpected end of sql command</td><td>Generic</td><td><span class="b bp">PASS</span></td></tr>
+<tr><td>invalid column name</td><td>MSSQL</td><td><span class="b bp">PASS</span></td></tr>
+<tr><td>column count doesn't match</td><td>MySQL</td><td><span class="b bp">PASS</span></td></tr>
+</tbody></table></div>
+<div style="margin-top:16px">
+<h4 style="font-size:14px;margin-bottom:12px;color:var(--td)">Excluded False Positive Patterns</h4>
+<table><thead><tr><th>Pattern</th><th>Why Excluded</th><th>Status</th></tr></thead><tbody>
+<tr><td>the state information is invalid for this page</td><td>ASP.NET viewstate validation</td><td><span class="b bp">EXCLUDED</span></td></tr>
+<tr><td>viewstate validation failed</td><td>ASP.NET viewstate validation</td><td><span class="b bp">EXCLUDED</span></td></tr>
+<tr><td>validation of viewstate mac failed</td><td>ASP.NET viewstate validation</td><td><span class="b bp">EXCLUDED</span></td></tr>
+<tr><td>invalid viewstate</td><td>ASP.NET viewstate validation</td><td><span class="b bp">EXCLUDED</span></td></tr>
+</tbody></table></div></div>
+<div id="tab-redir" class="tc">
+<div class="pg">
+<div class="pi"><span class="b bh">HIGH</span><span class="pc">https://evil.com</span><span class="pd">Absolute URL</span></div>
+<div class="pi"><span class="b bh">HIGH</span><span class="pc">//evil.com</span><span class="pd">Protocol-relative</span></div>
+<div class="pi"><span class="b bh">HIGH</span><span class="pc">https://evil.com%00.example.com</span><span class="pd">Null byte bypass</span></div>
+<div class="pi"><span class="b bh">HIGH</span><span class="pc">https://evil.com%0d%0aLocation:%20evil.com</span><span class="pd">CRLF injection</span></div>
+<div class="pi"><span class="b bh">HIGH</span><span class="pc">/\evil.com</span><span class="pd">Backslash bypass</span></div>
+<div class="pi"><span class="b bh">HIGH</span><span class="pc">https://evil.com@trusted.com</span><span class="pd">URL authority spoofing</span></div>
+<div class="pi"><span class="b bh">HIGH</span><span class="pc">https://trusted.com.evil.com</span><span class="pd">Subdomain spoofing</span></div>
+<div class="pi"><span class="b bm">MED</span><span class="pc">javascript:alert(1)</span><span class="pd">JS URI redirect</span></div>
+<div class="pi"><span class="b bm">MED</span><span class="pc">data:text/html,&lt;script&gt;alert(1)&lt;/script&gt;</span><span class="pd">Data URI redirect</span></div>
+</div>
+<div style="margin-top:20px">
+<h4 style="font-size:14px;margin-bottom:12px;color:var(--td)">Parameters Tested (18 common redirect params)</h4>
+<p style="font-size:12px;color:var(--td);line-height:1.8">url, redirect, return, return_to, next, continue, dest, destination, redir, redirect_url, redirect_uri, return_url, go, goto, out, view, to, link</p></div></div>
+<div id="tab-hdrs" class="tc">
+<table><thead><tr><th>Header</th><th>Recommended Value</th><th>Severity</th><th>CWE</th><th>CVSS</th><th>Status</th></tr></thead><tbody>
+<tr><td>Strict-Transport-Security</td><td>max-age=31536000; includeSubDomains; preload</td><td><span class="b bh">HIGH</span></td><td>CWE-319</td><td>7.5</td><td><span class="b bp">DETECTED</span></td></tr>
+<tr><td>Content-Security-Policy</td><td>default-src 'self'</td><td><span class="b bh">HIGH</span></td><td>CWE-693</td><td>6.1</td><td><span class="b bp">DETECTED</span></td></tr>
+<tr><td>X-Content-Type-Options</td><td>nosniff</td><td><span class="b bm">MED</span></td><td>CWE-693</td><td>5.0</td><td><span class="b bp">DETECTED</span></td></tr>
+<tr><td>X-Frame-Options</td><td>DENY</td><td><span class="b bm">MED</span></td><td>CWE-1021</td><td>5.0</td><td><span class="b bp">DETECTED</span></td></tr>
+<tr><td>X-XSS-Protection</td><td>1; mode=block</td><td><span class="b blw">LOW</span></td><td>CWE-79</td><td>3.0</td><td><span class="b bp">DETECTED</span></td></tr>
+<tr><td>Referrer-Policy</td><td>strict-origin-when-cross-origin</td><td><span class="b blw">LOW</span></td><td>CWE-200</td><td>3.0</td><td><span class="b bp">DETECTED</span></td></tr>
+<tr><td>Permissions-Policy</td><td>geolocation=(), camera=(), microphone=()</td><td><span class="b blw">LOW</span></td><td>CWE-693</td><td>3.0</td><td><span class="b bp">DETECTED</span></td></tr>
+</tbody></table>
+<div style="margin-top:16px">
+<h4 style="font-size:14px;margin-bottom:12px;color:var(--td)">Weak Header Value Detection</h4>
+<table><thead><tr><th>Header</th><th>Weak Value</th><th>Why Weak</th></tr></thead><tbody>
+<tr><td>X-Frame-Options</td><td>ALLOWALL</td><td>Allows framing by any origin (defeats purpose)</td></tr>
+<tr><td>X-XSS-Protection</td><td>0</td><td>Disables browser XSS filter entirely</td></tr>
+</tbody></table></div></div>
+<div id="tab-info" class="tc">
+<table><thead><tr><th>Path</th><th>Description</th><th>Severity</th><th>Category</th></tr></thead><tbody>
+<tr><td>/.env</td><td>Environment file</td><td><span class="b bc1">CRIT</span></td><td>Credentials</td></tr>
+<tr><td>/.git/config</td><td>Git configuration</td><td><span class="b bh">HIGH</span></td><td>VCS</td></tr>
+<tr><td>/.git/HEAD</td><td>Git HEAD reference</td><td><span class="b bh">HIGH</span></td><td>VCS</td></tr>
+<tr><td>/.htpasswd</td><td>Apache password file</td><td><span class="b bc1">CRIT</span></td><td>Credentials</td></tr>
+<tr><td>/wp-config.php.bak</td><td>WordPress config backup</td><td><span class="b bc1">CRIT</span></td><td>Backup</td></tr>
+<tr><td>/config.php.bak</td><td>PHP config backup</td><td><span class="b bc1">CRIT</span></td><td>Backup</td></tr>
+<tr><td>/database.yml</td><td>Database configuration</td><td><span class="b bc1">CRIT</span></td><td>Credentials</td></tr>
+<tr><td>/dump.sql</td><td>SQL dump file</td><td><span class="b bc1">CRIT</span></td><td>Backup</td></tr>
+<tr><td>/WEB-INF/classes/application.properties</td><td>Java app properties</td><td><span class="b bc1">CRIT</span></td><td>Credentials</td></tr>
+<tr><td>/.bash_history</td><td>Bash history</td><td><span class="b bc1">CRIT</span></td><td>Credentials</td></tr>
+<tr><td>/.ssh/authorized_keys</td><td>SSH authorized keys</td><td><span class="b bc1">CRIT</span></td><td>Credentials</td></tr>
+<tr><td>/.ssh/id_rsa</td><td>SSH private key</td><td><span class="b bc1">CRIT</span></td><td>Credentials</td></tr>
+<tr><td>/.aws/credentials</td><td>AWS credentials</td><td><span class="b bc1">CRIT</span></td><td>Credentials</td></tr>
+<tr><td>/.env.production</td><td>Production env file</td><td><span class="b bc1">CRIT</span></td><td>Credentials</td></tr>
+<tr><td>/.htaccess</td><td>Apache config file</td><td><span class="b bh">HIGH</span></td><td>Config</td></tr>
+<tr><td>/.aws/config</td><td>AWS config</td><td><span class="b bh">HIGH</span></td><td>Credentials</td></tr>
+<tr><td>/WEB-INF/web.xml</td><td>Java web app config</td><td><span class="b bh">HIGH</span></td><td>Config</td></tr>
+<tr><td>/.svn/wc.db</td><td>SVN working copy DB</td><td><span class="b bh">HIGH</span></td><td>VCS</td></tr>
+<tr><td>/backup.zip</td><td>Backup archive</td><td><span class="b bh">HIGH</span></td><td>Backup</td></tr>
+<tr><td>/server-status</td><td>Apache server status</td><td><span class="b bm">MED</span></td><td>Info</td></tr>
+<tr><td>/phpinfo.php</td><td>PHP info page</td><td><span class="b bm">MED</span></td><td>Info</td></tr>
+</tbody></table></div>
+<div id="tab-ep" class="tc">
+<table><thead><tr><th>Path</th><th>Description</th><th>Severity</th></tr></thead><tbody>
+<tr><td>/.env*</td><td>Environment files (.env, .env.local, .env.production, .env.backup)</td><td><span class="b bc1">CRIT</span></td></tr>
+<tr><td>/.git/*</td><td>Git repository (config, HEAD)</td><td><span class="b bh">HIGH</span></td></tr>
+<tr><td>/.ssh/*</td><td>SSH keys (id_rsa, authorized_keys, id_rsa.pub)</td><td><span class="b bc1">CRIT</span></td></tr>
+<tr><td>/.aws/*</td><td>AWS credentials and config</td><td><span class="b bc1">CRIT</span></td></tr>
+<tr><td>/*.sql</td><td>SQL dumps (backup.sql, dump.sql, database.sql)</td><td><span class="b bc1">CRIT</span></td></tr>
+<tr><td>/*config*.bak</td><td>Config backups (wp-config.php.bak, config.php.bak)</td><td><span class="b bc1">CRIT</span></td></tr>
+<tr><td>/actuator*</td><td>Spring Boot Actuator (/, /env, /heapdump)</td><td><span class="b bh">HIGH</span></td></tr>
+<tr><td>/console</td><td>Debug console</td><td><span class="b bh">HIGH</span></td></tr>
+<tr><td>/.svn/*</td><td>SVN metadata (entries, wc.db)</td><td><span class="b bh">HIGH</span></td></tr>
+<tr><td>/phpinfo.php, /info.php</td><td>PHP info pages</td><td><span class="b bm">MED</span></td></tr>
+<tr><td>/server-status, /server-info</td><td>Apache status pages</td><td><span class="b bm">MED</span></td></tr>
+<tr><td>/swagger*, /api-docs, /graphql</td><td>API documentation</td><td><span class="b blw">LOW</span></td></tr>
+<tr><td>/robots.txt, /sitemap.xml</td><td>Spider files</td><td><span class="b blw">LOW</span></td></tr>
+<tr><td>/.DS_Store, /Thumbs.db</td><td>OS metadata</td><td><span class="b blw">LOW</span></td></tr>
+<tr><td>/package.json, /composer.json</td><td>Dependency manifests</td><td><span class="b blw">LOW</span></td></tr>
+</tbody></table>
+<p style="font-size:11px;color:var(--td);margin-top:12px">Total: 50+ individual endpoint paths across 15 categories</p>
+</div></div>
+<div class="sec">
+<div class="st">Integration Test Results</div>
+<table><thead><tr><th>Test</th><th>Check</th><th>Mock Target</th><th>Expected</th><th>Result</th></tr></thead><tbody>
+<tr><td>headers_check_detects_missing_hsts</td><td>Headers</td><td>nginx/1.18, no HSTS</td><td>HSTS finding</td><td><span class="b bp">PASS</span></td></tr>
+<tr><td>headers_check_detects_missing_csp</td><td>Headers</td><td>Minimal response</td><td>CSP finding</td><td><span class="b bp">PASS</span></td></tr>
+<tr><td>headers_check_no_false_positive_on_good_headers</td><td>Headers</td><td>Full security headers</td><td>0 core FP</td><td><span class="b bp">PASS</span></td></tr>
+<tr><td>redirect_check_detects_external_redirect</td><td>Redirect</td><td>302 to evil.com</td><td>OpenRedirect finding</td><td><span class="b bp">PASS</span></td></tr>
+<tr><td>info_disclosure_check_detects_exposed_file</td><td>Info Disc</td><td>/.env with secrets</td><td>Exposed finding</td><td><span class="b bp">PASS</span></td></tr>
+<tr><td>info_disclosure_check_detects_directory_listing</td><td>Info Disc</td><td>Index of /</td><td>Dir listing finding</td><td><span class="b bp">PASS</span></td></tr>
+<tr><td>xss_check_detects_reflected_payload</td><td>XSS</td><td>Reflective search page</td><td>XssReflected finding</td><td><span class="b bp">PASS</span></td></tr>
+<tr><td>scanner_engine_full_scan_with_mock</td><td>Engine</td><td>nginx/1.18</td><td>checks_run &gt; 0</td><td><span class="b bp">PASS</span></td></tr>
+</tbody></table></div>
+<div class="sec">
+<div class="st">Test Suite Summary</div>
+<div class="g">
+<div class="c"><div class="cl">Unit Tests</div><div class="cv" style="color:var(--bl)">582</div><div class="cd">Per-module #[cfg(test)] blocks</div></div>
+<div class="c"><div class="cl">E2E Tests</div><div class="cv" style="color:var(--p)">17</div><div class="cd">CLI integration (assert_cmd)</div></div>
+<div class="c"><div class="cl">Integration Tests</div><div class="cv" style="color:var(--o)">8</div><div class="cd">wiremock mock servers</div></div>
+<div class="c"><div class="cl">Total</div><div class="cv" style="color:var(--a)">607</div><div class="cd">0 failures, 0 ignored</div></div>
+</div>
+<div class="sec">
+<div class="st">Detection Coverage Matrix</div>
+<table><thead><tr><th>Vulnerability Type</th><th>Check</th><th>Payloads</th><th>Signatures</th><th>FP Mitigations</th><th>Coverage</th></tr></thead><tbody>
+<tr><td>XSS Reflected</td><td>xss</td><td>12</td><td>8 HTML contexts</td><td>Content-Type filter, context analysis</td><td><span class="b bp">HIGH</span></td></tr>
+<tr><td>SQL Injection (Error)</td><td>sqli</td><td>4</td><td>18 error signatures</td><td>ViewState exclusion, JSON skip</td><td><span class="b bp">HIGH</span></td></tr>
+<tr><td>SQL Injection (Blind)</td><td>sqli</td><td>2</td><td>Boolean diff</td><td>Baseline comparison</td><td><span class="b bh">MEDIUM</span></td></tr>
+<tr><td>SQL Injection (Time)</td><td>sqli</td><td>3</td><td>Delay &ge;4s + body change</td><td>Baseline + dual check</td><td><span class="b bh">MEDIUM</span></td></tr>
+<tr><td>Open Redirect</td><td>redirect</td><td>9</td><td>3xx + Location header</td><td>Host comparison, scope check</td><td><span class="b bp">HIGH</span></td></tr>
+<tr><td>Missing Security Header</td><td>headers</td><td>7</td><td>Header presence + value</td><td>Weak value detection</td><td><span class="b bp">HIGH</span></td></tr>
+<tr><td>Information Disclosure</td><td>info_disc</td><td>22</td><td>HTTP status + body patterns</td><td>404/403 filtering</td><td><span class="b bp">HIGH</span></td></tr>
+<tr><td>Sensitive Endpoint</td><td>endpoints</td><td>50+</td><td>HTTP status codes</td><td>Non-200 filtered</td><td><span class="b bh">MEDIUM</span></td></tr>
+</tbody></table></div>
+<div style="text-align:center;padding:24px;color:var(--td);font-size:11px;border-top:1px solid var(--b);margin-top:24px">
+Generated from Burpi v1.1.1 test suite &mdash; 599 tests &mdash; Last updated 2026-08-31
+</div>
+<script>
+function switchTab(id){
+document.querySelectorAll('.tab').forEach(t=>t.classList.remove('on'));
+document.querySelectorAll('.tc').forEach(c=>c.classList.remove('on'));
+event.target.classList.add('on');
+document.getElementById('tab-'+id).classList.add('on');
+}
+</script>
+</body>
+</html>

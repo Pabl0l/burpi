@@ -1,0 +1,40 @@
+- generic [active] [ref=e1]:
+  - generic [ref=e2]:
+    - heading ">_ Burpi Dashboard" [level=1] [ref=e3]:
+      - generic [ref=e4]: ">_"
+      - text: Burpi Dashboard
+    - generic [ref=e5]:
+      - text: Live
+      - generic [ref=e7]: up 1m 2s
+  - generic [ref=e8]:
+    - generic [ref=e9] [cursor=pointer]: Metrics
+    - generic [ref=e10] [cursor=pointer]: Flows
+    - generic [ref=e11] [cursor=pointer]: Findings
+    - generic [ref=e12] [cursor=pointer]: Reports
+    - generic [ref=e13] [cursor=pointer]: Tests
+    - generic [ref=e14] [cursor=pointer]: Changelog
+  - generic [ref=e16]:
+    - generic [ref=e17]:
+      - generic [ref=e18]:
+        - generic [ref=e19]: Flows Captured
+        - generic [ref=e20]: "0"
+      - generic [ref=e21]:
+        - generic [ref=e22]: Findings
+        - generic [ref=e23]: "42"
+      - generic [ref=e24]:
+        - generic [ref=e25]: Storage Size
+        - generic [ref=e26]: 512.0 KB
+      - generic [ref=e27]:
+        - generic [ref=e28]: Server Uptime
+        - generic [ref=e29]: 1m 2s
+    - heading "Recent Flows (last 10)" [level=3] [ref=e30]
+    - table [ref=e31]:
+      - rowgroup [ref=e32]:
+        - row "Method URL Status Time" [ref=e33]:
+          - columnheader "Method" [ref=e34]
+          - columnheader "URL" [ref=e35]
+          - columnheader "Status" [ref=e36]
+          - columnheader "Time" [ref=e37]
+      - rowgroup [ref=e38]:
+        - row "No flows captured yet" [ref=e416]:
+          - cell "No flows captured yet" [ref=e417]

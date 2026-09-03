@@ -1,0 +1,72 @@
+- generic [active] [ref=e1]:
+  - generic [ref=e2]:
+    - heading ">_ Burpi Dashboard" [level=1] [ref=e3]:
+      - generic [ref=e4]: ">_"
+      - text: Burpi Dashboard
+    - generic [ref=e5]:
+      - text: Live
+      - generic [ref=e7]: up 57s
+  - generic [ref=e8]:
+    - generic [ref=e9] [cursor=pointer]: Metrics
+    - generic [ref=e10] [cursor=pointer]: Flows
+    - generic [ref=e11] [cursor=pointer]: Findings
+    - generic [ref=e12] [cursor=pointer]: Reports
+    - generic [ref=e13] [cursor=pointer]: Tests
+    - generic [ref=e14] [cursor=pointer]: Changelog
+  - generic [ref=e45]:
+    - generic [ref=e46]:
+      - heading "Test Metrics & Coverage" [level=2] [ref=e47]
+      - button "Refresh Tests" [ref=e48] [cursor=pointer]
+    - generic [ref=e49]:
+      - generic [ref=e50]:
+        - generic [ref=e51]:
+          - generic [ref=e52]: Total Tests
+          - generic [ref=e53]: "0"
+        - generic [ref=e54]:
+          - generic [ref=e55]: Passed
+          - generic [ref=e56]: "0"
+        - generic [ref=e57]:
+          - generic [ref=e58]: Failed
+          - generic [ref=e59]: "0"
+        - generic [ref=e60]:
+          - generic [ref=e61]: Duration
+          - generic [ref=e62]: 0ms
+      - generic [ref=e64]:
+        - generic [ref=e65]: Overall Pass Rate
+        - generic [ref=e66]: 0.0%
+      - heading "Scanner Checks Coverage" [level=3] [ref=e68]
+      - generic [ref=e70]:
+        - generic [ref=e71]:
+          - generic [ref=e72]: xss
+          - generic [ref=e75]: 0 tests
+        - generic [ref=e76]:
+          - generic [ref=e77]: sqli
+          - generic [ref=e80]: 0 tests
+        - generic [ref=e81]:
+          - generic [ref=e82]: redirect
+          - generic [ref=e85]: 0 tests
+        - generic [ref=e86]:
+          - generic [ref=e87]: headers
+          - generic [ref=e90]: 0 tests
+        - generic [ref=e91]:
+          - generic [ref=e92]: info_disc
+          - generic [ref=e95]: 0 tests
+        - generic [ref=e96]:
+          - generic [ref=e97]: endpoints
+          - generic [ref=e100]: 0 tests
+        - generic [ref=e101]:
+          - generic [ref=e102]: nuclei
+          - generic [ref=e105]: 0 tests
+      - heading "Clippy Analysis" [level=3] [ref=e106]
+      - generic [ref=e107]:
+        - generic [ref=e108]:
+          - generic [ref=e109]:
+            - strong [ref=e110]: "0"
+            - text: warnings
+          - generic [ref=e111]:
+            - strong [ref=e112]: "0"
+            - text: errors
+          - generic [ref=e113]: "Last run: 3/9/2026, 13:04:19"
+        - generic [ref=e114]: No clippy issues found
+      - heading "Tests by Module" [level=3] [ref=e115]
+      - generic [ref=e117]: No modules with tests

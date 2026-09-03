@@ -13,7 +13,7 @@ pub struct ScanArgs {
     pub target: String,
 
     /// Checks a ejecutar, separados por coma.
-    /// Opciones: xss, sqli, redirect, headers, info_disc, endpoints, all.
+    /// Opciones: xss, sqli, redirect, headers, info_disc, endpoints, nuclei, all.
     #[arg(long, default_value = "xss,sqli,redirect,headers,info_disc,endpoints")]
     pub checks: String,
 
@@ -68,4 +68,29 @@ pub struct ScanArgs {
     /// Force discovery of common parameters even if URL already has params.
     #[arg(long)]
     pub discover_params: bool,
+
+    // ── Nuclei options ──────────────────────────────────────────
+    /// Enable nuclei template-based scanning (requires nuclei binary in PATH).
+    #[arg(long)]
+    pub nuclei: bool,
+
+    /// Path to nuclei binary (default: "nuclei").
+    #[arg(long, default_value = "nuclei")]
+    pub nuclei_binary: String,
+
+    /// Path to custom nuclei templates directory.
+    #[arg(long)]
+    pub nuclei_templates: Option<String>,
+
+    /// Nuclei severity filter (e.g., "critical,high,medium").
+    #[arg(long)]
+    pub nuclei_severity: Option<String>,
+
+    /// Nuclei tags to include (e.g., "cve,xss,sqli").
+    #[arg(long)]
+    pub nuclei_tags: Option<String>,
+
+    /// Nuclei rate limit (requests per second).
+    #[arg(long)]
+    pub nuclei_rate_limit: Option<u32>,
 }

@@ -3,13 +3,13 @@ use std::path::PathBuf;
 use console::style;
 use dialoguer::{Confirm, Input, Select};
 
-use super::Commands;
+use super::decoder::DecoderArgs;
+use super::intruder::{AttackMode, IntruderArgs};
 use super::proxy::{ProxyArgs, ProxyFormat};
 use super::repeater::RepeaterArgs;
-use super::intruder::{IntruderArgs, AttackMode};
-use super::scan::ScanArgs;
-use super::decoder::DecoderArgs;
 use super::report::{ReportArgs, ReportFormat};
+use super::scan::ScanArgs;
+use super::Commands;
 use crate::shared::decode_mode::DecodeMode;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -24,6 +24,7 @@ pub fn run_interactive() -> Commands {
         "scan      Escaneo automático de vulnerabilidades",
         "decoder   Encoding/Decoding de strings (URL, Base64, HTML, Hex)",
         "report    Generar reportes de findings",
+        "web       Dashboard web en tiempo real",
     ];
 
     let selection = Select::new()
@@ -43,6 +44,7 @@ pub fn run_interactive() -> Commands {
         3 => build_scan(),
         4 => build_decoder(),
         5 => build_report(),
+        6 => build_web(),
         _ => unreachable!(),
     }
 }
@@ -134,7 +136,11 @@ fn build_repeater() -> Commands {
             .default(String::new())
             .interact_text()
             .unwrap();
-        if d.is_empty() { None } else { Some(d) }
+        if d.is_empty() {
+            None
+        } else {
+            Some(d)
+        }
     } else {
         None
     };
@@ -292,6 +298,12 @@ fn build_scan() -> Commands {
         data: None,
         content_type: None,
         discover_params: false,
+        nuclei: false,
+        nuclei_binary: "nuclei".into(),
+        nuclei_templates: None,
+        nuclei_severity: None,
+        nuclei_tags: None,
+        nuclei_rate_limit: None,
     })
 }
 
@@ -378,6 +390,37 @@ fn build_report() -> Commands {
         severity,
         include_evidence: false,
         include_remediation: false,
+    })
+}
+
+fn build_web() -> Commands {
+    println!("\n{}", style("▸ Web Dashboard").cyan().bold());
+
+    let host: String = Input::new()
+        .with_prompt("Host")
+        .default("127.0.0.1".into())
+        .interact_text()
+        .unwrap();
+
+    let port: u16 = Input::new()
+        .with_prompt("Port")
+        .default(3000)
+        .interact_text()
+        .unwrap();
+
+    let project_dir: Option<String> = Input::new()
+        .with_prompt("Project directory (optional)")
+        .allow_empty(true)
+        .default(String::new())
+        .interact_text()
+        .ok()
+        .filter(|s: &String| !s.is_empty());
+
+    Commands::Web(super::web::WebArgs {
+        host,
+        port,
+        project_dir,
+        reports_dir: None,
     })
 }
 

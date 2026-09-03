@@ -1,0 +1,28 @@
+- generic [active] [ref=e1]:
+  - generic [ref=e2]:
+    - heading ">_ Burpi Dashboard" [level=1] [ref=e3]:
+      - generic [ref=e4]: ">_"
+      - text: Burpi Dashboard
+    - generic [ref=e5]:
+      - text: Live
+      - generic [ref=e7]: up 57s
+  - generic [ref=e8]:
+    - generic [ref=e9] [cursor=pointer]: Metrics
+    - generic [ref=e10] [cursor=pointer]: Flows
+    - generic [ref=e11] [cursor=pointer]: Findings
+    - generic [ref=e12] [cursor=pointer]: Reports
+    - generic [ref=e13] [cursor=pointer]: Tests
+    - generic [ref=e14] [cursor=pointer]: Changelog
+  - generic [ref=e118]:
+    - heading "Vulnerability Findings" [level=2] [ref=e119]
+    - table [ref=e120]:
+      - rowgroup [ref=e121]:
+        - row "Severity Title URL Type Confidence" [ref=e122]:
+          - columnheader "Severity" [ref=e123]
+          - columnheader "Title" [ref=e124]
+          - columnheader "URL" [ref=e125]
+          - columnheader "Type" [ref=e126]
+          - columnheader "Confidence" [ref=e127]
+      - rowgroup [ref=e128]:
+        - row "No findings yet. Run a scan first." [ref=e129]:
+          - cell "No findings yet. Run a scan first." [ref=e130]

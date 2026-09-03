@@ -1,3 +1,12 @@
+//! Vulnerability check system for Burpi.
+//!
+//! This module provides the core infrastructure for vulnerability detection:
+//! - `VulnerabilityCheck` trait: Interface that all checks must implement
+//! - `CheckRegistry`: Registry of available checks
+//! - `base`: Shared functionality (payloads, signatures, context, utils, targets)
+//! - `vulnerabilities`: Individual vulnerability detectors
+//! - `detectors`: Factory and configuration for detectors
+
 use async_trait::async_trait;
 use reqwest::Client;
 
@@ -6,12 +15,30 @@ use crate::shared::error::BurpResult;
 use super::crawler::ScanTarget;
 use super::findings::Finding;
 
-pub mod endpoints;
-pub mod headers;
-pub mod info_disc;
-pub mod redirect;
-pub mod sqli;
-pub mod xss;
+// Import base modules
+pub mod base;
+
+// Import vulnerabilities modules
+pub mod vulnerabilities;
+
+// Re-export commonly used items
+pub use base::{
+    analyze_html_context, assess_xss_risk, build_query_string, contains_all, contains_any, context,
+    count_occurrences, extract_all_params, extract_domain, extract_params_from_body,
+    extract_params_from_url, extract_path, extract_query, find_reflection, generate_mutations,
+    get_baseline, is_client_error_status, is_external_url, is_internal_url, is_redirect_status,
+    is_safe_content_type, is_server_error_status, is_success_status, normalize_url,
+    parse_form_body, payloads, replace_all, replace_form_param, same_base_url, send_post_request,
+    send_with_param, signatures, split_into_chunks, targets, truncate, utils, HtmlContext,
+    HttpContext, JsContext, ScanTarget as BaseScanTarget, ScanTargetBuilder,
+};
+
+// Re-export vulnerability detectors
+pub use vulnerabilities::{
+    CommandInjectionCheck, CookieSecurityCheck, CorsCheck, CsrfCheck, DomIntruderCheck,
+    EndpointDiscoveryCheck, InfoDisclosureCheck, MethodTamperCheck, NucleiCheck, OpenRedirectCheck,
+    PathTraversalCheck, SecurityHeadersCheck, SqlInjectionCheck, SsrfCheck, XssCheck,
+};
 
 /// Trait that every vulnerability check must implement.
 #[async_trait]
@@ -69,6 +96,18 @@ pub trait VulnerabilityCheck: Send + Sync {
             self.check_with_params(&target.url, params, client).await
         }
     }
+
+    /// Run OOAST-based verification (optional, for checks that support it).
+    /// Default implementation returns empty (no OOAST support).
+    async fn check_ooast(
+        &self,
+        _url: &str,
+        _params: &[String],
+        _client: &Client,
+        _ooast: &dyn crate::core::scanner::ooast::OoastManager,
+    ) -> BurpResult<Vec<Finding>> {
+        Ok(Vec::new())
+    }
 }
 
 /// Registry of available vulnerability checks.
@@ -83,12 +122,32 @@ impl CheckRegistry {
 
     pub fn with_defaults() -> Self {
         let mut registry = Self::new();
-        registry.register(Box::new(xss::XssCheck));
-        registry.register(Box::new(sqli::SqlInjectionCheck));
-        registry.register(Box::new(redirect::OpenRedirectCheck));
-        registry.register(Box::new(headers::SecurityHeadersCheck));
-        registry.register(Box::new(info_disc::InfoDisclosureCheck));
-        registry.register(Box::new(endpoints::EndpointDiscoveryCheck));
+
+        // Register all vulnerability detectors
+        registry.register(Box::new(vulnerabilities::XssCheck));
+        registry.register(Box::new(vulnerabilities::SqlInjectionCheck));
+        registry.register(Box::new(vulnerabilities::OpenRedirectCheck));
+        registry.register(Box::new(vulnerabilities::SecurityHeadersCheck));
+        registry.register(Box::new(vulnerabilities::InfoDisclosureCheck));
+        registry.register(Box::new(vulnerabilities::EndpointDiscoveryCheck));
+        registry.register(Box::new(vulnerabilities::CsrfCheck));
+        registry.register(Box::new(vulnerabilities::SsrfCheck));
+        registry.register(Box::new(vulnerabilities::CommandInjectionCheck));
+        registry.register(Box::new(vulnerabilities::PathTraversalCheck));
+        registry.register(Box::new(vulnerabilities::CookieSecurityCheck));
+        registry.register(Box::new(vulnerabilities::CorsCheck));
+        registry.register(Box::new(vulnerabilities::MethodTamperCheck));
+        registry.register(Box::new(vulnerabilities::DomIntruderCheck));
+
+        // Note: Nuclei is NOT registered by default because it requires an external binary.
+        // Use CheckRegistry::with_nuclei() or register manually.
+        registry
+    }
+
+    /// Create a registry with all default checks PLUS nuclei (requires nuclei binary in PATH).
+    pub fn with_nuclei(nuclei_config: vulnerabilities::NucleiCheck) -> Self {
+        let mut registry = Self::with_defaults();
+        registry.register(Box::new(nuclei_config));
         registry
     }
 
@@ -219,7 +278,7 @@ mod tests {
                             request: format!("GET /?{}='", p),
                             response: "500".into(),
                             response_snippet: None,
-                            payload: Some("'".into()),
+                            payload: Some("'\n".to_string()),
                             highlighting: None,
                         },
                     )
@@ -317,9 +376,9 @@ mod tests {
     }
 
     #[test]
-    fn registry_with_defaults_has_6() {
+    fn registry_with_defaults_has_14() {
         let reg = CheckRegistry::with_defaults();
-        assert_eq!(reg.len(), 6);
+        assert_eq!(reg.len(), 14);
         let names: Vec<&str> = reg.list_checks().iter().map(|(n, _)| *n).collect();
         assert!(names.contains(&"xss"));
         assert!(names.contains(&"sqli"));
@@ -327,6 +386,13 @@ mod tests {
         assert!(names.contains(&"headers"));
         assert!(names.contains(&"info_disc"));
         assert!(names.contains(&"endpoints"));
+        assert!(names.contains(&"csrf"));
+        assert!(names.contains(&"ssrf"));
+        assert!(names.contains(&"cmd_inj"));
+        assert!(names.contains(&"path_traversal"));
+        assert!(names.contains(&"cookie_security"));
+        assert!(names.contains(&"cors"));
+        assert!(names.contains(&"method_tamper"));
     }
 
     // ── Mock check behavior ────────────────────────────────────

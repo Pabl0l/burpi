@@ -292,8 +292,7 @@ mod tests {
 
     #[test]
     fn from_sled_error() {
-        let sled_err =
-            sled::Error::Io(std::io::Error::other("corruption"));
+        let sled_err = sled::Error::Io(std::io::Error::other("corruption"));
         let burp_err: BurpError = sled_err.into();
         assert!(matches!(burp_err, BurpError::Storage(_)));
     }

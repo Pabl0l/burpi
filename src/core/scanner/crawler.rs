@@ -62,7 +62,11 @@ pub fn extract_links(body: &str, base_url: &str, base_host: &str) -> Vec<String>
     for element in document.select(&selector) {
         if let Some(href) = element.value().attr("href") {
             let href = href.trim();
-            if href.is_empty() || href.starts_with('#') || href.starts_with("javascript:") || href.starts_with("mailto:") {
+            if href.is_empty()
+                || href.starts_with('#')
+                || href.starts_with("javascript:")
+                || href.starts_with("mailto:")
+            {
                 continue;
             }
 
@@ -124,17 +128,9 @@ pub fn extract_forms(body: &str, base_url: &str, _base_host: &str) -> Vec<FormTa
                 None => continue,
             };
 
-            let field_type = input_el
-                .value()
-                .attr("type")
-                .unwrap_or("text")
-                .to_string();
+            let field_type = input_el.value().attr("type").unwrap_or("text").to_string();
 
-            let value = input_el
-                .value()
-                .attr("value")
-                .unwrap_or("")
-                .to_string();
+            let value = input_el.value().attr("value").unwrap_or("").to_string();
 
             // Skip submit buttons and image inputs (they don't carry data)
             if field_type == "submit" || field_type == "image" || field_type == "button" {
@@ -180,7 +176,11 @@ pub fn forms_to_targets(forms: &[FormTarget]) -> Vec<ScanTarget> {
                 "hidden" => field.value.clone(),
                 _ => "test".to_string(),
             };
-            params.push(format!("{}={}", urlencoding::encode(&field.name), urlencoding::encode(&test_value)));
+            params.push(format!(
+                "{}={}",
+                urlencoding::encode(&field.name),
+                urlencoding::encode(&test_value)
+            ));
         }
 
         if has_file {
@@ -200,7 +200,11 @@ pub fn forms_to_targets(forms: &[FormTarget]) -> Vec<ScanTarget> {
             }
             _ => {
                 // GET form — append params to URL
-                let sep = if form.action_url.contains('?') { "&" } else { "?" };
+                let sep = if form.action_url.contains('?') {
+                    "&"
+                } else {
+                    "?"
+                };
                 let url = format!("{}{}{}", form.action_url, sep, params.join("&"));
                 targets.push(ScanTarget {
                     url,

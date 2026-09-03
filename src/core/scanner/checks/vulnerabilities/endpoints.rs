@@ -1,8 +1,8 @@
 use async_trait::async_trait;
 use reqwest::Client;
 
-use super::super::findings::{Confidence, Evidence, Finding, Severity, VulnerabilityType};
-use super::VulnerabilityCheck;
+use crate::core::scanner::checks::VulnerabilityCheck;
+use crate::core::scanner::findings::{Confidence, Evidence, Finding, Severity, VulnerabilityType};
 use crate::shared::error::BurpResult;
 
 pub struct EndpointDiscoveryCheck;
@@ -10,18 +10,42 @@ pub struct EndpointDiscoveryCheck;
 /// Common sensitive endpoints that may be exposed.
 const COMMON_ENDPOINTS: &[(&str, &str, Severity)] = &[
     ("/.env", "Environment file with secrets", Severity::High),
-    ("/.git/config", "Git repository config exposed", Severity::High),
+    (
+        "/.git/config",
+        "Git repository config exposed",
+        Severity::High,
+    ),
     ("/.git/HEAD", "Git HEAD exposed", Severity::Medium),
-    ("/robots.txt", "Robots.txt (information disclosure)", Severity::Low),
-    ("/sitemap.xml", "Sitemap (information disclosure)", Severity::Low),
+    (
+        "/robots.txt",
+        "Robots.txt (information disclosure)",
+        Severity::Low,
+    ),
+    (
+        "/sitemap.xml",
+        "Sitemap (information disclosure)",
+        Severity::Low,
+    ),
     ("/.htaccess", "Apache config file", Severity::High),
     ("/server-status", "Apache server status", Severity::Medium),
     ("/server-info", "Apache server info", Severity::Medium),
     ("/.DS_Store", "macOS directory metadata", Severity::Medium),
-    ("/wp-config.php.bak", "WordPress config backup", Severity::Critical),
+    (
+        "/wp-config.php.bak",
+        "WordPress config backup",
+        Severity::Critical,
+    ),
     ("/web.config", "IIS configuration", Severity::Low),
-    ("/crossdomain.xml", "Flash cross-domain policy", Severity::Low),
-    ("/clientaccesspolicy.xml", "Silverlight cross-domain", Severity::Low),
+    (
+        "/crossdomain.xml",
+        "Flash cross-domain policy",
+        Severity::Low,
+    ),
+    (
+        "/clientaccesspolicy.xml",
+        "Silverlight cross-domain",
+        Severity::Low,
+    ),
     ("/.svn/entries", "SVN metadata exposed", Severity::Medium),
     ("/.svn/wc.db", "SVN working copy database", Severity::High),
     ("/backup.sql", "SQL backup file", Severity::Critical),
@@ -31,7 +55,11 @@ const COMMON_ENDPOINTS: &[(&str, &str, Severity)] = &[
     ("/info.php", "PHP info disclosure", Severity::Medium),
     ("/actuator", "Spring Boot Actuator", Severity::Medium),
     ("/actuator/env", "Spring Boot env endpoint", Severity::High),
-    ("/actuator/heapdump", "Spring Boot heap dump", Severity::High),
+    (
+        "/actuator/heapdump",
+        "Spring Boot heap dump",
+        Severity::High,
+    ),
     ("/swagger.json", "Swagger/OpenAPI spec", Severity::Low),
     ("/swagger-ui.html", "Swagger UI exposed", Severity::Low),
     ("/api-docs", "API documentation", Severity::Low),
@@ -43,7 +71,11 @@ const COMMON_ENDPOINTS: &[(&str, &str, Severity)] = &[
     ("/.well-known/security.txt", "Security.txt", Severity::Info),
     ("/favicon.ico", "Favicon (informational)", Severity::Info),
     ("/.bash_history", "Bash history", Severity::Critical),
-    ("/.ssh/authorized_keys", "SSH authorized keys", Severity::Critical),
+    (
+        "/.ssh/authorized_keys",
+        "SSH authorized keys",
+        Severity::Critical,
+    ),
     ("/.ssh/id_rsa", "SSH private key", Severity::Critical),
     ("/.ssh/id_rsa.pub", "SSH public key", Severity::Medium),
     ("/id_rsa", "SSH private key in web root", Severity::Critical),
@@ -52,11 +84,19 @@ const COMMON_ENDPOINTS: &[(&str, &str, Severity)] = &[
     ("/package.json", "Node.js package.json", Severity::Low),
     ("/composer.json", "PHP composer.json", Severity::Low),
     ("/Gemfile", "Ruby Gemfile", Severity::Low),
-    ("/requirements.txt", "Python requirements.txt", Severity::Low),
+    (
+        "/requirements.txt",
+        "Python requirements.txt",
+        Severity::Low,
+    ),
     ("/.idea/", "JetBrains IDE config", Severity::Medium),
     ("/.vscode/", "VS Code config", Severity::Medium),
     ("/.env.local", "Local environment file", Severity::High),
-    ("/.env.production", "Production environment file", Severity::Critical),
+    (
+        "/.env.production",
+        "Production environment file",
+        Severity::Critical,
+    ),
     ("/.env.backup", "Backup environment file", Severity::High),
 ];
 

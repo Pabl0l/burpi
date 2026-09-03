@@ -40,7 +40,10 @@ impl IntruderRunner {
         let total = attack.total_requests();
         info!("Starting attack with {total} requests");
 
-        let sender = Arc::new(SharedHttpClient::new(self.tls_manager.clone(), self.timeout));
+        let sender = Arc::new(SharedHttpClient::new(
+            self.tls_manager.clone(),
+            self.timeout,
+        ));
 
         let mut results = Vec::new();
         let mut index = 0;

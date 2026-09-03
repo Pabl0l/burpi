@@ -50,6 +50,7 @@ async fn main() {
         Commands::Decoder(args) => commands::decoder::execute(args),
         Commands::Report(args) => commands::report::execute(args),
         Commands::Config(args) => commands::config::execute(args),
+        Commands::Web(args) => commands::web::execute(args).await,
     };
 
     if let Err(e) = result {

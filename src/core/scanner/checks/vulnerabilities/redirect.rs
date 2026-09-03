@@ -1,8 +1,8 @@
 use async_trait::async_trait;
 use reqwest::Client;
 
-use super::super::findings::{Confidence, Evidence, Finding, Severity, VulnerabilityType};
-use super::VulnerabilityCheck;
+use crate::core::scanner::checks::VulnerabilityCheck;
+use crate::core::scanner::findings::{Confidence, Evidence, Finding, Severity, VulnerabilityType};
 use crate::shared::error::BurpResult;
 
 pub struct OpenRedirectCheck;

@@ -1,9 +1,9 @@
 use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate, Request, Respond};
+use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
-use burpi_lib::core::scanner::checks::headers::SecurityHeadersCheck;
-use burpi_lib::core::scanner::checks::info_disc::InfoDisclosureCheck;
-use burpi_lib::core::scanner::checks::redirect::OpenRedirectCheck;
+use burpi_lib::core::scanner::checks::vulnerabilities::headers::SecurityHeadersCheck;
+use burpi_lib::core::scanner::checks::vulnerabilities::info_disc::InfoDisclosureCheck;
+use burpi_lib::core::scanner::checks::vulnerabilities::redirect::OpenRedirectCheck;
 use burpi_lib::core::scanner::checks::VulnerabilityCheck;
 use burpi_lib::core::scanner::findings::VulnerabilityType;
 
@@ -142,8 +142,7 @@ async fn info_disclosure_check_detects_exposed_file() {
     Mock::given(method("GET"))
         .and(path("/.env"))
         .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_string("DB_PASSWORD=secret123\nAPI_KEY=abc123"),
+            ResponseTemplate::new(200).set_body_string("DB_PASSWORD=secret123\nAPI_KEY=abc123"),
         )
         .mount(&server)
         .await;
@@ -167,13 +166,11 @@ async fn info_disclosure_check_detects_directory_listing() {
 
     Mock::given(method("GET"))
         .and(path("/"))
-        .respond_with(
-            ResponseTemplate::new(200).set_body_string(
-                "<html><body><h1>Index of /</h1>\
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            "<html><body><h1>Index of /</h1>\
                  <pre><a href=\"file1.txt\">file1.txt</a></pre>\
                  </body></html>",
-            ),
-        )
+        ))
         .mount(&server)
         .await;
 
@@ -224,7 +221,7 @@ async fn xss_check_detects_reflected_payload() {
         .await;
 
     let client = reqwest_client();
-    let check = burpi_lib::core::scanner::checks::xss::XssCheck;
+    let check = burpi_lib::core::scanner::checks::vulnerabilities::xss::XssCheck;
 
     let findings = check
         .check_with_params(
@@ -271,13 +268,7 @@ async fn scanner_engine_full_scan_with_mock() {
     };
     let engine = burpi_lib::core::scanner::engine::ScanEngine::new(config).unwrap();
 
-    let result = engine
-        .scan(&format!("{}/", server.uri()))
-        .await
-        .unwrap();
+    let result = engine.scan(&format!("{}/", server.uri())).await.unwrap();
 
-    assert!(
-        result.checks_run > 0,
-        "Expected at least one check to run"
-    );
+    assert!(result.checks_run > 0, "Expected at least one check to run");
 }

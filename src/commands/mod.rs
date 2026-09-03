@@ -5,3 +5,4 @@ pub mod proxy;
 pub mod repeater;
 pub mod report;
 pub mod scan;
+pub mod web;

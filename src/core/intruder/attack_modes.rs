@@ -356,10 +356,10 @@ fn find_marker(text: &str, field: PayloadField, positions: &mut Vec<PayloadPosit
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shared::http_types::RequestSource;
     use chrono::Utc;
     use std::collections::HashMap;
     use uuid::Uuid;
-    use crate::shared::http_types::RequestSource;
 
     fn make_request(url: &str) -> HttpRequest {
         HttpRequest {

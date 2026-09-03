@@ -28,6 +28,17 @@ impl ScanEngine {
             builder = builder.redirect(reqwest::redirect::Policy::none());
         }
 
+        // Inject cookies into all requests when provided
+        if let Some(ref cookie) = config.cookie {
+            let mut headers = reqwest::header::HeaderMap::new();
+            headers.insert(
+                reqwest::header::COOKIE,
+                reqwest::header::HeaderValue::from_str(cookie)
+                    .map_err(|e| crate::shared::error::BurpError::Connection(e.to_string()))?,
+            );
+            builder = builder.default_headers(headers);
+        }
+
         let client = builder
             .build()
             .map_err(|e| crate::shared::error::BurpError::Connection(e.to_string()))?;
@@ -41,6 +52,10 @@ impl ScanEngine {
 
     pub fn registry(&self) -> &CheckRegistry {
         &self.registry
+    }
+
+    pub fn registry_mut(&mut self) -> &mut CheckRegistry {
+        &mut self.registry
     }
 
     pub fn config(&self) -> &ScannerConfig {
@@ -105,14 +120,8 @@ impl ScanEngine {
         let check_timeout = std::time::Duration::from_secs(120);
 
         // Separate param-based checks from non-param checks
-        let param_checks: Vec<_> = checks
-            .iter()
-            .filter(|c| c.needs_params())
-            .collect();
-        let non_param_checks: Vec<_> = checks
-            .iter()
-            .filter(|c| !c.needs_params())
-            .collect();
+        let param_checks: Vec<_> = checks.iter().filter(|c| c.needs_params()).collect();
+        let non_param_checks: Vec<_> = checks.iter().filter(|c| !c.needs_params()).collect();
 
         // Run non-param checks (headers, endpoints, info_disc) once per unique URL
         let mut tested_urls = std::collections::HashSet::new();
@@ -182,13 +191,14 @@ impl ScanEngine {
             }
         }
 
-        // Deduplicate: keep one finding per (url, parameter, vuln_type) combo
+        // Deduplicate: keep one finding per (url, parameter, vuln_type, title) combo
         let mut seen = std::collections::HashSet::new();
         all_findings.retain(|f| {
             let key = (
                 f.url.clone(),
                 f.parameter.clone(),
                 format!("{:?}", f.vulnerability_type),
+                f.title.clone(),
             );
             seen.insert(key)
         });
@@ -230,25 +240,8 @@ pub fn discover_params(url: &str, force_discover: bool) -> Vec<String> {
     // Only add common params if URL has no existing params OR force_discover is true
     if params.is_empty() || force_discover {
         let common_params = &[
-            "id",
-            "page",
-            "search",
-            "q",
-            "query",
-            "user",
-            "name",
-            "email",
-            "file",
-            "path",
-            "url",
-            "redirect",
-            "callback",
-            "action",
-            "cmd",
-            "type",
-            "format",
-            "lang",
-            "debug",
+            "id", "page", "search", "q", "query", "user", "name", "email", "file", "path", "url",
+            "redirect", "callback", "action", "cmd", "type", "format", "lang", "debug",
         ];
 
         for param in common_params {
@@ -481,6 +474,6 @@ mod tests {
             depth: 0,
         };
         let engine = ScanEngine::new(config).unwrap();
-        assert_eq!(engine.registry().len(), 6);
+        assert_eq!(engine.registry().len(), 14);
     }
 }

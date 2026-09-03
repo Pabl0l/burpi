@@ -6,6 +6,7 @@ pub mod proxy;
 pub mod repeater;
 pub mod report;
 pub mod scan;
+pub mod web;
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -57,6 +58,9 @@ pub enum Commands {
 
     /// Gestionar configuración de Burpi.
     Config(config::ConfigArgs),
+
+    /// Dashboard web en tiempo real con métricas, reportes y changelog.
+    Web(web::WebArgs),
 }
 
 #[cfg(test)]
@@ -295,5 +299,31 @@ mod tests {
     fn parse_no_subcommand_returns_none() {
         let cli = Cli::try_parse_from(["burpi"]).unwrap();
         assert!(cli.command.is_none());
+    }
+
+    #[test]
+    fn parse_web_defaults() {
+        let cli = Cli::try_parse_from(["burpi", "web"]).unwrap();
+        match cli.command.unwrap() {
+            Commands::Web(args) => {
+                assert_eq!(args.host, "127.0.0.1");
+                assert_eq!(args.port, 3000);
+                assert!(args.project_dir.is_none());
+            }
+            _ => panic!("Expected Web command"),
+        }
+    }
+
+    #[test]
+    fn parse_web_custom() {
+        let cli =
+            Cli::try_parse_from(["burpi", "web", "--host", "0.0.0.0", "--port", "8080"]).unwrap();
+        match cli.command.unwrap() {
+            Commands::Web(args) => {
+                assert_eq!(args.host, "0.0.0.0");
+                assert_eq!(args.port, 8080);
+            }
+            _ => panic!("Expected Web command"),
+        }
     }
 }

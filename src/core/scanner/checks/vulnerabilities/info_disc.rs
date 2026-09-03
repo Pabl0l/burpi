@@ -1,8 +1,8 @@
 use async_trait::async_trait;
 use reqwest::Client;
 
-use super::super::findings::{Confidence, Evidence, Finding, Severity, VulnerabilityType};
-use super::VulnerabilityCheck;
+use crate::core::scanner::checks::VulnerabilityCheck;
+use crate::core::scanner::findings::{Confidence, Evidence, Finding, Severity, VulnerabilityType};
 use crate::shared::error::BurpResult;
 use crate::shared::text_utils::extract_context;
 
@@ -15,11 +15,63 @@ pub struct InfoPath {
 }
 
 pub const INFO_PATHS: &[InfoPath] = &[
+    // Environment / Config files
     InfoPath {
         path: "/.env",
         description: "Environment file",
         severity: Severity::Critical,
     },
+    InfoPath {
+        path: "/.env.local",
+        description: "Local environment file",
+        severity: Severity::Critical,
+    },
+    InfoPath {
+        path: "/.env.production",
+        description: "Production environment file",
+        severity: Severity::Critical,
+    },
+    InfoPath {
+        path: "/.env.backup",
+        description: "Backup environment file",
+        severity: Severity::Critical,
+    },
+    InfoPath {
+        path: "/config.yml",
+        description: "YAML configuration",
+        severity: Severity::Critical,
+    },
+    InfoPath {
+        path: "/config.json",
+        description: "JSON configuration",
+        severity: Severity::Critical,
+    },
+    InfoPath {
+        path: "/config.php",
+        description: "PHP configuration",
+        severity: Severity::Critical,
+    },
+    InfoPath {
+        path: "/config.py",
+        description: "Python configuration",
+        severity: Severity::Critical,
+    },
+    InfoPath {
+        path: "/config.ini",
+        description: "INI configuration",
+        severity: Severity::High,
+    },
+    InfoPath {
+        path: "/database.yml",
+        description: "Database configuration",
+        severity: Severity::Critical,
+    },
+    InfoPath {
+        path: "/db.php",
+        description: "Database configuration",
+        severity: Severity::Critical,
+    },
+    // Git / VCS
     InfoPath {
         path: "/.git/config",
         description: "Git configuration",
@@ -31,6 +83,27 @@ pub const INFO_PATHS: &[InfoPath] = &[
         severity: Severity::High,
     },
     InfoPath {
+        path: "/.gitignore",
+        description: "Git ignore rules",
+        severity: Severity::Low,
+    },
+    InfoPath {
+        path: "/.svn/entries",
+        description: "SVN metadata",
+        severity: Severity::Medium,
+    },
+    InfoPath {
+        path: "/.svn/wc.db",
+        description: "SVN working copy",
+        severity: Severity::High,
+    },
+    InfoPath {
+        path: "/.hg/dirstate",
+        description: "Mercurial metadata",
+        severity: Severity::Medium,
+    },
+    // Server files
+    InfoPath {
         path: "/server-status",
         description: "Apache server status",
         severity: Severity::Medium,
@@ -41,22 +114,104 @@ pub const INFO_PATHS: &[InfoPath] = &[
         severity: Severity::Medium,
     },
     InfoPath {
+        path: "/.htaccess",
+        description: "Apache .htaccess",
+        severity: Severity::High,
+    },
+    InfoPath {
+        path: "/.htpasswd",
+        description: "Apache .htpasswd",
+        severity: Severity::Critical,
+    },
+    InfoPath {
+        path: "/nginx.conf",
+        description: "Nginx configuration",
+        severity: Severity::High,
+    },
+    InfoPath {
         path: "/phpinfo.php",
         description: "PHP info page",
         severity: Severity::Medium,
     },
     InfoPath {
-        path: "/.htaccess",
-        description: "Apache .htaccess file",
+        path: "/info.php",
+        description: "PHP info page",
+        severity: Severity::Medium,
+    },
+    InfoPath {
+        path: "/test.php",
+        description: "PHP test page",
+        severity: Severity::Low,
+    },
+    // Backup files
+    InfoPath {
+        path: "/backup.zip",
+        description: "Backup archive",
         severity: Severity::High,
     },
     InfoPath {
-        path: "/.htpasswd",
-        description: "Apache .htpasswd file",
+        path: "/backup.sql",
+        description: "SQL backup",
         severity: Severity::Critical,
     },
     InfoPath {
+        path: "/backup.tar.gz",
+        description: "Tarball backup",
+        severity: Severity::High,
+    },
+    InfoPath {
+        path: "/dump.sql",
+        description: "SQL dump file",
+        severity: Severity::Critical,
+    },
+    InfoPath {
+        path: "/database.sql",
+        description: "Database dump",
+        severity: Severity::Critical,
+    },
+    InfoPath {
+        path: "/data.sql",
+        description: "Data dump",
+        severity: Severity::Critical,
+    },
+    InfoPath {
+        path: "/export.csv",
+        description: "CSV export",
+        severity: Severity::High,
+    },
+    // CMS specific
+    InfoPath {
         path: "/wp-config.php.bak",
+        description: "WordPress config backup",
+        severity: Severity::Critical,
+    },
+    InfoPath {
+        path: "/wp-config.php.old",
+        description: "WordPress config old",
+        severity: Severity::Critical,
+    },
+    InfoPath {
+        path: "/wp-config.php~",
+        description: "WordPress config temp",
+        severity: Severity::Critical,
+    },
+    InfoPath {
+        path: "/wp-config.php.save",
+        description: "WordPress config save",
+        severity: Severity::Critical,
+    },
+    InfoPath {
+        path: "/wp-config.php.swp",
+        description: "WordPress config swap",
+        severity: Severity::Critical,
+    },
+    InfoPath {
+        path: "/wp-config.php.orig",
+        description: "WordPress config orig",
+        severity: Severity::Critical,
+    },
+    InfoPath {
+        path: "/wp-config.bak",
         description: "WordPress config backup",
         severity: Severity::Critical,
     },
@@ -66,10 +221,84 @@ pub const INFO_PATHS: &[InfoPath] = &[
         severity: Severity::Critical,
     },
     InfoPath {
-        path: "/database.yml",
-        description: "Database configuration",
+        path: "/config.php.old",
+        description: "PHP config old",
         severity: Severity::Critical,
     },
+    InfoPath {
+        path: "/config.php~",
+        description: "PHP config temp",
+        severity: Severity::Critical,
+    },
+    InfoPath {
+        path: "/settings.php.bak",
+        description: "PHP settings backup",
+        severity: Severity::Critical,
+    },
+    // Java / Tomcat
+    InfoPath {
+        path: "/WEB-INF/web.xml",
+        description: "Java web app config",
+        severity: Severity::High,
+    },
+    InfoPath {
+        path: "/WEB-INF/classes/application.properties",
+        description: "Java app properties",
+        severity: Severity::Critical,
+    },
+    InfoPath {
+        path: "/WEB-INF/classes/application.yml",
+        description: "Java app YAML config",
+        severity: Severity::Critical,
+    },
+    InfoPath {
+        path: "/manager/html",
+        description: "Tomcat manager",
+        severity: Severity::High,
+    },
+    InfoPath {
+        path: "/host-manager/html",
+        description: "Tomcat host manager",
+        severity: Severity::High,
+    },
+    // Python / Ruby
+    InfoPath {
+        path: "/settings.py",
+        description: "Django settings",
+        severity: Severity::Critical,
+    },
+    InfoPath {
+        path: "/database.yml",
+        description: "Rails database config",
+        severity: Severity::Critical,
+    },
+    InfoPath {
+        path: "/credentials.yml",
+        description: "Rails credentials",
+        severity: Severity::Critical,
+    },
+    // Node.js
+    InfoPath {
+        path: "/.env.development",
+        description: "Dev environment file",
+        severity: Severity::High,
+    },
+    InfoPath {
+        path: "/.env.staging",
+        description: "Staging environment file",
+        severity: Severity::Critical,
+    },
+    InfoPath {
+        path: "/package.json",
+        description: "Node.js package config",
+        severity: Severity::Medium,
+    },
+    InfoPath {
+        path: "/package-lock.json",
+        description: "Node.js lock file",
+        severity: Severity::Low,
+    },
+    // Misc files
     InfoPath {
         path: "/.DS_Store",
         description: "macOS directory metadata",
@@ -86,37 +315,37 @@ pub const INFO_PATHS: &[InfoPath] = &[
         severity: Severity::Low,
     },
     InfoPath {
-        path: "/WEB-INF/web.xml",
-        description: "Java web app config",
-        severity: Severity::High,
+        path: "/clientaccesspolicy.xml",
+        description: "Silverlight cross-domain",
+        severity: Severity::Low,
     },
     InfoPath {
-        path: "/WEB-INF/classes/application.properties",
-        description: "Java app properties",
-        severity: Severity::Critical,
+        path: "/robots.txt",
+        description: "Robots exclusion",
+        severity: Severity::Info,
     },
     InfoPath {
-        path: "/.svn/entries",
-        description: "SVN metadata",
-        severity: Severity::Medium,
+        path: "/sitemap.xml",
+        description: "XML sitemap",
+        severity: Severity::Info,
     },
     InfoPath {
-        path: "/.hg/dirstate",
-        description: "Mercurial metadata",
-        severity: Severity::Medium,
-    },
-    InfoPath {
-        path: "/backup.zip",
-        description: "Backup archive",
-        severity: Severity::High,
-    },
-    InfoPath {
-        path: "/dump.sql",
-        description: "SQL dump file",
-        severity: Severity::Critical,
+        path: "/.well-known/security.txt",
+        description: "Security contact info",
+        severity: Severity::Info,
     },
     InfoPath {
         path: "/api/swagger.json",
+        description: "Swagger API documentation",
+        severity: Severity::Medium,
+    },
+    InfoPath {
+        path: "/api/swagger.yaml",
+        description: "Swagger YAML documentation",
+        severity: Severity::Medium,
+    },
+    InfoPath {
+        path: "/api/docs",
         description: "API documentation",
         severity: Severity::Medium,
     },
@@ -124,6 +353,37 @@ pub const INFO_PATHS: &[InfoPath] = &[
         path: "/graphql",
         description: "GraphQL endpoint",
         severity: Severity::Medium,
+    },
+    // Debug / Testing
+    InfoPath {
+        path: "/debug",
+        description: "Debug endpoint",
+        severity: Severity::Medium,
+    },
+    InfoPath {
+        path: "/debug/vars",
+        description: "Go debug vars",
+        severity: Severity::High,
+    },
+    InfoPath {
+        path: "/debug/pprof",
+        description: "Go profiling endpoint",
+        severity: Severity::High,
+    },
+    InfoPath {
+        path: "/trace",
+        description: "Trace endpoint",
+        severity: Severity::Medium,
+    },
+    InfoPath {
+        path: "/test",
+        description: "Test page",
+        severity: Severity::Low,
+    },
+    InfoPath {
+        path: "/test/",
+        description: "Test directory",
+        severity: Severity::Low,
     },
 ];
 

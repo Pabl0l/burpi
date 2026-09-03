@@ -1,9 +1,9 @@
 use async_trait::async_trait;
 use reqwest::Client;
 
-use super::super::crawler::ScanTarget;
-use super::super::findings::{Confidence, Evidence, Finding, Severity, VulnerabilityType};
-use super::VulnerabilityCheck;
+use crate::core::scanner::checks::VulnerabilityCheck;
+use crate::core::scanner::crawler::ScanTarget;
+use crate::core::scanner::findings::{Confidence, Evidence, Finding, Severity, VulnerabilityType};
 use crate::shared::error::BurpResult;
 use crate::shared::text_utils::extract_context;
 
@@ -54,7 +54,7 @@ const SAFE_CONTENT_TYPES: &[&str] = &[
 ];
 
 /// Tags that, when enclosing the payload, make it non-executable HTML context.
-/// Note: `script` is NOT here — being inside a `<script>` tag IS executable.
+/// Note: `script` is NOT here ÔÇö being inside a `<script>` tag IS executable.
 const NON_EXECUTABLE_TAGS: &[&str] = &["pre", "textarea", "code", "xmp"];
 
 /// Check if the Content-Type indicates a non-HTML response where XSS is not exploitable.
@@ -140,12 +140,15 @@ fn analyze_html_context(body: &str, payload: &str) -> HtmlContext {
     }
 
     // Check if inside JSON string (between double quotes in JSON context)
-    let in_json = before.rfind('"').map(|p| {
-        let before_quote = &before[..p];
-        before_quote.ends_with('{')
-            || before_quote.ends_with(", ")
-            || before_quote.ends_with(": ")
-    }).unwrap_or(false);
+    let in_json = before
+        .rfind('"')
+        .map(|p| {
+            let before_quote = &before[..p];
+            before_quote.ends_with('{')
+                || before_quote.ends_with(", ")
+                || before_quote.ends_with(": ")
+        })
+        .unwrap_or(false);
     if in_json {
         return HtmlContext::InJsonString;
     }
@@ -325,8 +328,9 @@ impl VulnerabilityCheck for XssCheck {
 
                 // Get content type from the last successful response for risk assessment
                 let content_type = {
-                    let mut test_url = url::Url::parse(url)
-                        .map_err(|e| crate::shared::error::BurpError::InvalidInput(e.to_string()))?;
+                    let mut test_url = url::Url::parse(url).map_err(|e| {
+                        crate::shared::error::BurpError::InvalidInput(e.to_string())
+                    })?;
                     test_url
                         .query_pairs_mut()
                         .append_pair(param, "test_baseline_value");
@@ -361,10 +365,12 @@ impl VulnerabilityCheck for XssCheck {
                             format!("{:?}", worst_context).to_lowercase()
                         ),
                         response_snippet: find_reflection(&baseline_body, evidence_payload)
-                            .or_else(|| Some(format!(
-                                "Payload reflected {} time(s) in response body",
-                                reflected_count
-                            ))),
+                            .or_else(|| {
+                                Some(format!(
+                                    "Payload reflected {} time(s) in response body",
+                                    reflected_count
+                                ))
+                            }),
                         payload: Some(evidence_payload.to_string()),
                         highlighting: Some(evidence_payload.to_string()),
                     },
@@ -397,8 +403,9 @@ impl VulnerabilityCheck for XssCheck {
                 // No basic payload reflected, try mutations on a single representative payload
                 let representative = XSS_PAYLOADS[0]; // <script> tag
                 for mutation in generate_mutations(representative.0) {
-                    let mut test_url = url::Url::parse(url)
-                        .map_err(|e| crate::shared::error::BurpError::InvalidInput(e.to_string()))?;
+                    let mut test_url = url::Url::parse(url).map_err(|e| {
+                        crate::shared::error::BurpError::InvalidInput(e.to_string())
+                    })?;
                     test_url.query_pairs_mut().append_pair(param, &mutation);
 
                     if let Ok(resp) = client.get(test_url.as_str()).send().await {
@@ -406,16 +413,17 @@ impl VulnerabilityCheck for XssCheck {
                         if !(200..400).contains(&status) {
                             continue;
                         }
-                    let content_type = resp
-                        .headers()
-                        .get("content-type")
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or("")
-                        .to_string();
+                        let content_type = resp
+                            .headers()
+                            .get("content-type")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("")
+                            .to_string();
                         let body = resp.text().await.unwrap_or_default();
 
                         let decoded = urlencoding::decode(&mutation).unwrap_or_default();
-                        if body.contains(decoded.as_ref()) && !baseline_body.contains(decoded.as_ref())
+                        if body.contains(decoded.as_ref())
+                            && !baseline_body.contains(decoded.as_ref())
                         {
                             let context = analyze_html_context(&body, &decoded);
                             if context != HtmlContext::InNonExecutableTag
@@ -483,14 +491,9 @@ impl VulnerabilityCheck for XssCheck {
             self.check_post_body(target, client).await
         } else {
             let params: Vec<String> = url::Url::parse(&target.url)
-                .map(|u| {
-                    u.query_pairs()
-                        .map(|(k, _)| k.to_string())
-                        .collect()
-                })
+                .map(|u| u.query_pairs().map(|(k, _)| k.to_string()).collect())
                 .unwrap_or_default();
-            self.check_with_params(&target.url, &params, client)
-                .await
+            self.check_with_params(&target.url, &params, client).await
         }
     }
 
@@ -532,7 +535,10 @@ impl XssCheck {
             .post(&target.url)
             .header(
                 "Content-Type",
-                target.content_type.as_deref().unwrap_or("application/x-www-form-urlencoded"),
+                target
+                    .content_type
+                    .as_deref()
+                    .unwrap_or("application/x-www-form-urlencoded"),
             )
             .body(body.to_string())
             .send()
@@ -645,10 +651,7 @@ impl XssCheck {
                     format!("Reflected XSS in POST parameter '{}'", param),
                     target.url.clone(),
                     Evidence {
-                        request: format!(
-                            "POST {} {}={}",
-                            target.url, param, evidence_payload
-                        ),
+                        request: format!("POST {} {}={}", target.url, param, evidence_payload),
                         response: format!(
                             "200 (payload reflected in {} context)",
                             format!("{:?}", worst_context).to_lowercase()
@@ -696,11 +699,7 @@ fn replace_form_param(body: &str, param: &str, new_value: &str) -> String {
             let key = parts.next().unwrap_or("");
             let decoded_key = urlencoding::decode(key).unwrap_or_default();
             if decoded_key == param {
-                format!(
-                    "{}={}",
-                    key,
-                    urlencoding::encode(new_value)
-                )
+                format!("{}={}", key, urlencoding::encode(new_value))
             } else {
                 pair.to_string()
             }
@@ -709,11 +708,130 @@ fn replace_form_param(body: &str, param: &str, new_value: &str) -> String {
         .join("&")
 }
 
+pub fn extract_javascript_code(html: &str) -> Vec<String> {
+    let mut scripts = Vec::new();
+    let mut remaining = html;
+    while let Some(start) = remaining.find("<script") {
+        let after_tag = &remaining[start..];
+        if let Some(close_angle) = after_tag.find('>') {
+            let content_start = close_angle + 1;
+            if let Some(end_tag) = after_tag[content_start..].find("</script>") {
+                let script_content = &after_tag[content_start..content_start + end_tag];
+                let trimmed = script_content.trim();
+                if !trimmed.is_empty() {
+                    scripts.push(trimmed.to_string());
+                }
+                remaining = &after_tag[content_start + end_tag + 9..];
+            } else {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    scripts
+}
+
+pub fn check_dom_xss_patterns(js_code: &str) -> Vec<(String, Severity, Confidence)> {
+    let mut findings = Vec::new();
+    let dangerous_sinks = [
+        ("document.write", Severity::High, Confidence::Firm),
+        ("document.writeln", Severity::High, Confidence::Firm),
+        ("innerHTML", Severity::High, Confidence::Firm),
+        ("outerHTML", Severity::High, Confidence::Firm),
+        ("eval(", Severity::Critical, Confidence::Certain),
+        ("setTimeout(", Severity::Medium, Confidence::Tentative),
+        ("setInterval(", Severity::Medium, Confidence::Tentative),
+        ("location.href", Severity::High, Confidence::Firm),
+        ("location.assign", Severity::High, Confidence::Firm),
+        ("location.replace", Severity::High, Confidence::Firm),
+        ("document.location", Severity::High, Confidence::Firm),
+        ("window.name", Severity::Medium, Confidence::Tentative),
+        ("document.referrer", Severity::Medium, Confidence::Tentative),
+    ];
+
+    let sources = [
+        "document.URL",
+        "document.documentURI",
+        "document.referrer",
+        "window.location",
+        "location.search",
+        "location.hash",
+        "location.href",
+        "document.cookie",
+        "window.name",
+    ];
+
+    let mut has_source = false;
+    for source in &sources {
+        if js_code.contains(source) {
+            has_source = true;
+            break;
+        }
+    }
+
+    if has_source {
+        for (sink, severity, confidence) in &dangerous_sinks {
+            if js_code.contains(sink) {
+                findings.push((
+                    format!(
+                        "DOM XSS: source ({}) flows into sink ({})",
+                        "user input", sink
+                    ),
+                    severity.clone(),
+                    confidence.clone(),
+                ));
+            }
+        }
+    }
+
+    findings
+}
+
+pub fn is_dom_xss_payload(payload: &str) -> bool {
+    let dom_indicators = ["#", "document.write", "eval(", "innerHTML"];
+    let lower = payload.to_lowercase();
+    dom_indicators.iter().any(|ind| lower.contains(ind))
+}
+
+pub fn is_stored_xss_payload(payload: &str) -> bool {
+    let stored_indicators = ["onmouseover", "onfocus", "onerror", "onload", "onclick"];
+    let lower = payload.to_lowercase();
+    stored_indicators.iter().any(|ind| lower.contains(ind))
+}
+
+pub fn check_stored_xss_patterns(body: &str) -> Vec<(String, Severity, Confidence)> {
+    let mut findings = Vec::new();
+    let lower = body.to_lowercase();
+
+    let patterns = [
+        ("onmouseover", Severity::High, Confidence::Firm),
+        ("onfocus", Severity::High, Confidence::Firm),
+        ("onerror", Severity::High, Confidence::Firm),
+        ("onload", Severity::Medium, Confidence::Tentative),
+        ("onclick", Severity::Medium, Confidence::Tentative),
+        ("onsubmit", Severity::Medium, Confidence::Tentative),
+        ("onchange", Severity::Low, Confidence::Tentative),
+    ];
+
+    for (pattern, severity, confidence) in &patterns {
+        if lower.contains(pattern) {
+            findings.push((
+                format!("Stored XSS pattern: {}", pattern),
+                severity.clone(),
+                confidence.clone(),
+            ));
+        }
+    }
+
+    findings
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // ── XssCheck metadata ──────────────────────────────────────
+    // ÔöÇÔöÇ XssCheck metadata ÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇ
 
     #[test]
     fn xss_check_name() {
@@ -741,7 +859,7 @@ mod tests {
         assert!(check.needs_params());
     }
 
-    // ── is_safe_content_type ───────────────────────────────────
+    // ÔöÇÔöÇ is_safe_content_type ÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇ
 
     #[test]
     fn safe_content_type_json() {
@@ -772,7 +890,7 @@ mod tests {
         assert!(!is_safe_content_type(""));
     }
 
-    // ── analyze_html_context ───────────────────────────────────
+    // ÔöÇÔöÇ analyze_html_context ÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇ
 
     #[test]
     fn context_in_html_body() {
@@ -785,7 +903,10 @@ mod tests {
     fn context_in_script_tag() {
         let body = "<html><script>var x = \"<script>alert('XSS')</script>\";</script></html>";
         let payload = "<script>alert('XSS')</script>";
-        assert_eq!(analyze_html_context(body, payload), HtmlContext::InScriptTag);
+        assert_eq!(
+            analyze_html_context(body, payload),
+            HtmlContext::InScriptTag
+        );
     }
 
     #[test]
@@ -835,7 +956,7 @@ mod tests {
         assert_eq!(analyze_html_context(body, payload), HtmlContext::Unknown);
     }
 
-    // ── assess_xss_risk ────────────────────────────────────────
+    // ÔöÇÔöÇ assess_xss_risk ÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇ
 
     #[test]
     fn risk_json_content_type() {
@@ -872,7 +993,7 @@ mod tests {
         assert_eq!(conf, Confidence::Tentative);
     }
 
-    // ── generate_mutations ─────────────────────────────────────
+    // ÔöÇÔöÇ generate_mutations ÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇ
 
     #[test]
     fn mutations_not_empty() {
@@ -892,7 +1013,7 @@ mod tests {
         assert!(mutations.iter().any(|m| m.contains("<SCRIPT>")));
     }
 
-    // ── find_reflection ────────────────────────────────────────
+    // ÔöÇÔöÇ find_reflection ÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇ
 
     #[test]
     fn find_reflection_found() {
@@ -920,7 +1041,7 @@ mod tests {
         assert!(result.is_none());
     }
 
-    // ── XSS_PAYLOADS coverage ──────────────────────────────────
+    // ÔöÇÔöÇ XSS_PAYLOADS coverage ÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇ
 
     #[test]
     fn xss_payloads_non_empty() {
@@ -935,7 +1056,7 @@ mod tests {
         }
     }
 
-    // ── check() without params returns empty ───────────────────
+    // ÔöÇÔöÇ check() without params returns empty ÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇ
 
     #[tokio::test]
     async fn xss_check_without_params_returns_empty() {
@@ -943,5 +1064,135 @@ mod tests {
         let client = Client::new();
         let findings = check.check("http://example.com", &client).await.unwrap();
         assert!(findings.is_empty());
+    }
+
+    #[test]
+    fn extract_js_basic() {
+        let html = r#"<html><script>alert('xss')</script></html>"#;
+        let scripts = extract_javascript_code(html);
+        assert_eq!(scripts.len(), 1);
+        assert_eq!(scripts[0], "alert('xss')");
+    }
+
+    #[test]
+    fn extract_js_multiple() {
+        let html = r#"<script>var a=1;</script><p>text</p><script>var b=2;</script>"#;
+        let scripts = extract_javascript_code(html);
+        assert_eq!(scripts.len(), 2);
+        assert!(scripts[0].contains("var a=1"));
+        assert!(scripts[1].contains("var b=2"));
+    }
+
+    #[test]
+    fn extract_js_empty() {
+        let html = "<html><p>No scripts here</p></html>";
+        let scripts = extract_javascript_code(html);
+        assert!(scripts.is_empty());
+    }
+
+    #[test]
+    fn extract_js_empty_script_tag() {
+        let html = "<script></script>";
+        let scripts = extract_javascript_code(html);
+        assert!(scripts.is_empty());
+    }
+
+    #[test]
+    fn extract_js_whitespace_only() {
+        let html = "<script>   \n  </script>";
+        let scripts = extract_javascript_code(html);
+        assert!(scripts.is_empty());
+    }
+
+    #[test]
+    fn dom_xss_with_source_and_sink() {
+        let js = r#"var x = document.location.hash; document.write(x);"#;
+        let findings = check_dom_xss_patterns(js);
+        assert!(!findings.is_empty());
+        assert!(findings
+            .iter()
+            .any(|(d, _, _)| d.contains("document.write")));
+    }
+
+    #[test]
+    fn dom_xss_no_source() {
+        let js = "document.write('constant')";
+        let findings = check_dom_xss_patterns(js);
+        assert!(findings.is_empty());
+    }
+
+    #[test]
+    fn dom_xss_eval_sink() {
+        let js = r#"var x = document.URL; eval(x);"#;
+        let findings = check_dom_xss_patterns(js);
+        assert!(findings
+            .iter()
+            .any(|(d, sev, _)| d.contains("eval") && *sev == Severity::Critical));
+    }
+
+    #[test]
+    fn dom_xss_innerhtml_sink() {
+        let js = r#"var x = location.search; el.innerHTML = x;"#;
+        let findings = check_dom_xss_patterns(js);
+        assert!(findings.iter().any(|(d, _, _)| d.contains("innerHTML")));
+    }
+
+    #[test]
+    fn dom_xss_multiple_sinks() {
+        let js = r#"var s = document.referrer; document.write(s); location.href = s;"#;
+        let findings = check_dom_xss_patterns(js);
+        assert!(findings.len() >= 2);
+    }
+
+    #[test]
+    fn dom_payload_with_hash() {
+        assert!(is_dom_xss_payload("#<script>alert(1)</script>"));
+    }
+
+    #[test]
+    fn dom_payload_with_eval() {
+        assert!(is_dom_xss_payload("eval(1)"));
+    }
+
+    #[test]
+    fn not_dom_payload() {
+        assert!(!is_dom_xss_payload("<script>alert(1)</script>"));
+    }
+
+    #[test]
+    fn stored_payload_onmouseover() {
+        assert!(is_stored_xss_payload("\" onmouseover=\"alert(1)\""));
+    }
+
+    #[test]
+    fn stored_payload_onfocus() {
+        assert!(is_stored_xss_payload("\" onfocus=\"alert(1)\""));
+    }
+
+    #[test]
+    fn not_stored_payload() {
+        assert!(!is_stored_xss_payload("<script>alert(1)</script>"));
+    }
+
+    #[test]
+    fn stored_patterns_onmouseover() {
+        let body = r#"<div onmouseover="alert(1)">hover me</div>"#;
+        let findings = check_stored_xss_patterns(body);
+        assert!(!findings.is_empty());
+        assert!(findings.iter().any(|(d, _, _)| d.contains("onmouseover")));
+    }
+
+    #[test]
+    fn stored_patterns_none() {
+        let body = "<div>Hello world</div>";
+        let findings = check_stored_xss_patterns(body);
+        assert!(findings.is_empty());
+    }
+
+    #[test]
+    fn stored_patterns_multiple() {
+        let body = r#"<input onfocus="alert(1)" onmouseover="alert(2)">"#;
+        let findings = check_stored_xss_patterns(body);
+        assert!(findings.len() >= 2);
     }
 }

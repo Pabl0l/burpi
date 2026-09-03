@@ -5,13 +5,7 @@ pub use crate::shared::decode_mode::DecodeMode;
 /// Implement clap::ValueEnum for DecodeMode so it can be used with clap arguments.
 impl clap::ValueEnum for DecodeMode {
     fn value_variants<'a>() -> &'a [Self] {
-        &[
-            Self::Url,
-            Self::Base64,
-            Self::Html,
-            Self::Hex,
-            Self::Utf8,
-        ]
+        &[Self::Url, Self::Base64, Self::Html, Self::Hex, Self::Utf8]
     }
 
     fn to_possible_value<'a>(&self) -> Option<clap::builder::PossibleValue> {

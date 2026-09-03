@@ -1,7 +1,7 @@
 use colored::Colorize;
 
-use crate::core::scanner::findings::{Finding, Severity};
 use super::messages::severity_color;
+use crate::core::scanner::findings::{Finding, Severity};
 
 /// Print all findings in detail.
 pub fn print_findings(findings: &[Finding]) {

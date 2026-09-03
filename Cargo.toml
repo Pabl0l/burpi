@@ -1,6 +1,6 @@
 [package]
 name = "burpi"
-version = "1.1.1"
+version = "1.2.0"
 edition = "2021"
 authors = ["Burpi Contributors"]
 description = "Open-source CLI web security testing toolkit"
@@ -77,6 +77,9 @@ urlencoding = "2"
 parking_lot = "0.12"
 scraper = "0.22"
 dialoguer = { version = "0.11", features = ["fuzzy-select"] }
+
+# Web dashboard
+axum = "0.7"
 
 [dev-dependencies]
 mockall = "0.12"

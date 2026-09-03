@@ -25,11 +25,7 @@ pub fn make_finding(severity: Severity, vuln_type: VulnerabilityType, title: &st
 
 /// Create a Finding with severity only (defaults to XssReflected).
 pub fn make_finding_simple(severity: Severity) -> Finding {
-    make_finding(
-        severity,
-        VulnerabilityType::XssReflected,
-        "Test finding",
-    )
+    make_finding(severity, VulnerabilityType::XssReflected, "Test finding")
 }
 
 /// Create a rich Finding with builder methods for testing display/output.

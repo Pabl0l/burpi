@@ -1,10 +1,12 @@
 use colored::Colorize;
 
 use crate::cli::scan::ScanArgs;
+use crate::core::scanner::checks::vulnerabilities::nuclei::NucleiCheck;
 use crate::core::scanner::engine::ScanEngine;
 use crate::output::terminal;
 use crate::shared::config::ScannerConfig;
 use crate::shared::error::BurpResult;
+use crate::shared::storage::ProjectStorage;
 
 pub async fn execute(args: ScanArgs) -> BurpResult<()> {
     terminal::print_scan_banner(&args.target);
@@ -23,6 +25,8 @@ pub async fn execute(args: ScanArgs) -> BurpResult<()> {
             "redirect".into(),
             "headers".into(),
             "info_disc".into(),
+            "endpoints".into(),
+            "nuclei".into(),
         ]
     } else {
         check_names
@@ -75,11 +79,7 @@ pub async fn execute(args: ScanArgs) -> BurpResult<()> {
         );
     }
     if let Some(ref ct) = args.content_type {
-        println!(
-            "  {}: {}",
-            "Content-Type".bright_blue(),
-            ct.bright_white()
-        );
+        println!("  {}: {}", "Content-Type".bright_blue(), ct.bright_white());
     }
     if args.discover_params {
         println!(
@@ -104,17 +104,55 @@ pub async fn execute(args: ScanArgs) -> BurpResult<()> {
         user_agent: args.user_agent.unwrap_or_else(|| "Burpi/0.1.0".into()),
         follow_redirects: args.follow_redirects,
         max_redirect_depth: 3,
-        enabled_checks,
+        enabled_checks: enabled_checks.clone(),
         method: args.method.to_uppercase(),
         data: args.data,
         content_type: args.content_type,
         discover_params: args.discover_params,
-        cookie: args.cookie,
+        cookie: args.cookie.clone(),
         depth: args.depth,
     };
 
     // Create engine
-    let engine = ScanEngine::new(config)?;
+    let mut engine = ScanEngine::new(config)?;
+
+    // Register nuclei check if enabled
+    if enabled_checks.contains(&"nuclei".to_string()) || args.nuclei {
+        let nuclei_check = NucleiCheck {
+            binary_path: args.nuclei_binary.clone(),
+            templates_path: args.nuclei_templates.clone(),
+            severity_filter: args.nuclei_severity.clone(),
+            tags: args.nuclei_tags.clone(),
+            rate_limit: args.nuclei_rate_limit,
+            extra_args: Vec::new(),
+            cookie: args.cookie.clone(),
+        };
+        engine.registry_mut().register(Box::new(nuclei_check));
+        println!(
+            "  {}: {} (binary: {})",
+            "Nuclei".bright_green(),
+            "enabled".bright_green(),
+            args.nuclei_binary.bright_white()
+        );
+        if let Some(ref templates) = args.nuclei_templates {
+            println!(
+                "  {}: {}",
+                "Nuclei templates".bright_blue(),
+                templates.bright_white()
+            );
+        }
+        if let Some(ref severity) = args.nuclei_severity {
+            println!(
+                "  {}: {}",
+                "Nuclei severity".bright_blue(),
+                severity.bright_white()
+            );
+        }
+        if let Some(ref tags) = args.nuclei_tags {
+            println!("  {}: {}", "Nuclei tags".bright_blue(), tags.bright_white());
+        }
+        println!();
+    }
 
     // List available checks
     let available = engine.registry().list_checks();
@@ -139,6 +177,29 @@ pub async fn execute(args: ScanArgs) -> BurpResult<()> {
     terminal::print_scan_summary(&result);
     terminal::print_findings(&result.findings);
     terminal::print_scan_complete(&result);
+
+    // Save findings to project storage so web panel can display them
+    {
+        let storage_path = std::path::PathBuf::from(".burpi");
+        std::fs::create_dir_all(&storage_path).ok();
+        if let Ok(storage) = ProjectStorage::open(&storage_path) {
+            let mut saved = 0;
+            for finding in &result.findings {
+                if let Ok(json) = serde_json::to_vec(finding) {
+                    let id = finding.id.to_string();
+                    if storage.save_finding(&id, &json).is_ok() {
+                        saved += 1;
+                    }
+                }
+            }
+            if saved > 0 {
+                println!(
+                    "  {}",
+                    format!("{} findings saved to .burpi/ storage", saved).bright_green()
+                );
+            }
+        }
+    }
 
     // Save to JSON if requested
     if let Some(ref output_path) = args.output {

@@ -124,11 +124,10 @@ impl SharedHttpClient {
 /// Parse raw HTTP response bytes into an HttpResponse.
 pub fn parse_response(raw: &[u8]) -> BurpResult<HttpResponse> {
     let separator = b"\r\n\r\n";
-    let (header_part, body_part) =
-        match raw.windows(separator.len()).position(|w| w == separator) {
-            Some(pos) => (&raw[..pos], &raw[pos + separator.len()..]),
-            None => (raw, &[] as &[u8]),
-        };
+    let (header_part, body_part) = match raw.windows(separator.len()).position(|w| w == separator) {
+        Some(pos) => (&raw[..pos], &raw[pos + separator.len()..]),
+        None => (raw, &[] as &[u8]),
+    };
 
     let header_str = std::str::from_utf8(header_part)
         .map_err(|e| crate::shared::error::BurpError::HttpParse(e.to_string()))?;

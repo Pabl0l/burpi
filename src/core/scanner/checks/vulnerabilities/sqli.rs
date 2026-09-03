@@ -1,9 +1,9 @@
 use async_trait::async_trait;
 use reqwest::Client;
 
-use super::super::crawler::ScanTarget;
-use super::super::findings::{Confidence, Evidence, Finding, Severity, VulnerabilityType};
-use super::VulnerabilityCheck;
+use crate::core::scanner::checks::VulnerabilityCheck;
+use crate::core::scanner::crawler::ScanTarget;
+use crate::core::scanner::findings::{Confidence, Evidence, Finding, Severity, VulnerabilityType};
 use crate::shared::error::BurpResult;
 
 pub struct SqlInjectionCheck;
@@ -28,7 +28,7 @@ pub const SQLI_ERROR_SIGNATURES: &[&str] = &[
     "column count doesn't match",
 ];
 
-/// Patterns that look like SQL errors but are NOT — known false positives.
+/// Patterns that look like SQL errors but are NOT ÔÇö known false positives.
 /// These are framework-specific error messages that always appear when
 /// ASP.NET viewstate/validation is tampered with, regardless of DB errors.
 pub const SQLI_FALSE_POSITIVE_PATTERNS: &[&str] = &[
@@ -38,11 +38,25 @@ pub const SQLI_FALSE_POSITIVE_PATTERNS: &[&str] = &[
     "invalid viewstate",
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DatabaseType {
+    Generic,
+    MySql,
+    PostgreSql,
+    Oracle,
+    SqlServer,
+    Sqlite,
+}
+
+#[derive(Debug, Clone)]
 pub struct SqliPayload {
     pub payload: &'static str,
     pub description: &'static str,
     pub error_keywords: &'static [&'static str],
     pub is_time_based: bool,
+    pub is_boolean_based: bool,
+    pub is_error_based: bool,
+    pub database_type: DatabaseType,
 }
 
 pub const SQLI_PAYLOADS: &[SqliPayload] = &[
@@ -51,54 +65,81 @@ pub const SQLI_PAYLOADS: &[SqliPayload] = &[
         description: "Single quote",
         error_keywords: &["sql", "mysql", "syntax", "error", "query", "warning"],
         is_time_based: false,
+        is_boolean_based: false,
+        is_error_based: true,
+        database_type: DatabaseType::Generic,
     },
     SqliPayload {
         payload: "' OR '1'='1",
         description: "OR tautology",
         error_keywords: &["sql", "mysql", "syntax", "error", "query"],
         is_time_based: false,
+        is_boolean_based: false,
+        is_error_based: true,
+        database_type: DatabaseType::Generic,
     },
     SqliPayload {
         payload: "1' OR 1=1 --",
         description: "Comment bypass",
         error_keywords: &["sql", "mysql", "syntax", "error", "query"],
         is_time_based: false,
+        is_boolean_based: false,
+        is_error_based: true,
+        database_type: DatabaseType::Generic,
     },
     SqliPayload {
         payload: "1' UNION SELECT NULL--",
         description: "UNION SELECT",
         error_keywords: &["sql", "mysql", "syntax", "error", "query"],
         is_time_based: false,
+        is_boolean_based: false,
+        is_error_based: true,
+        database_type: DatabaseType::Generic,
     },
     SqliPayload {
         payload: "' OR SLEEP(5)--",
         description: "MySQL SLEEP",
         error_keywords: &[],
         is_time_based: true,
+        is_boolean_based: false,
+        is_error_based: false,
+        database_type: DatabaseType::MySql,
     },
     SqliPayload {
         payload: "'; WAITFOR DELAY '0:0:5'--",
         description: "MSSQL WAITFOR",
         error_keywords: &[],
         is_time_based: true,
+        is_boolean_based: false,
+        is_error_based: false,
+        database_type: DatabaseType::SqlServer,
     },
     SqliPayload {
         payload: "' OR pg_sleep(5)--",
         description: "PostgreSQL pg_sleep",
         error_keywords: &[],
         is_time_based: true,
+        is_boolean_based: false,
+        is_error_based: false,
+        database_type: DatabaseType::PostgreSql,
     },
     SqliPayload {
         payload: "' AND 1=1--",
         description: "True condition",
         error_keywords: &[],
         is_time_based: false,
+        is_boolean_based: true,
+        is_error_based: false,
+        database_type: DatabaseType::Generic,
     },
     SqliPayload {
         payload: "' AND 1=2--",
         description: "False condition",
         error_keywords: &[],
         is_time_based: false,
+        is_boolean_based: true,
+        is_error_based: false,
+        database_type: DatabaseType::Generic,
     },
 ];
 
@@ -159,7 +200,7 @@ impl VulnerabilityCheck for SqlInjectionCheck {
                     let body = resp.text().await.unwrap_or_default();
                     let body_lower = body.to_lowercase();
 
-                    // Skip JSON/text responses — they echo payloads but aren't SQL errors
+                    // Skip JSON/text responses ÔÇö they echo payloads but aren't SQL errors
                     if content_type.contains("application/json")
                         || content_type.contains("text/plain")
                     {
@@ -217,26 +258,23 @@ impl VulnerabilityCheck for SqlInjectionCheck {
                         continue;
                     }
 
-                    // Body changed — now check if the NEW content contains SQL errors
+                    // Body changed ÔÇö now check if the NEW content contains SQL errors
                     let has_sql_error = SQLI_ERROR_SIGNATURES
                         .iter()
                         .any(|sig| body_lower.contains(sig));
 
-                    let has_error_keyword = sqli_payload
-                        .error_keywords
-                        .iter()
-                        .any(|kw| {
-                            if !body_lower.contains(kw) {
-                                return false;
-                            }
-                            // Skip keywords that are part of the payload or param name
-                            let payload_lower = sqli_payload.payload.to_lowercase();
-                            let param_lower = param.to_lowercase();
-                            if payload_lower.contains(kw) || param_lower.contains(kw) {
-                                return false;
-                            }
-                            true
-                        });
+                    let has_error_keyword = sqli_payload.error_keywords.iter().any(|kw| {
+                        if !body_lower.contains(kw) {
+                            return false;
+                        }
+                        // Skip keywords that are part of the payload or param name
+                        let payload_lower = sqli_payload.payload.to_lowercase();
+                        let param_lower = param.to_lowercase();
+                        if payload_lower.contains(kw) || param_lower.contains(kw) {
+                            return false;
+                        }
+                        true
+                    });
 
                     // Filter known false positives (ASP.NET viewstate, generic errors, etc.)
                     let is_false_positive = SQLI_FALSE_POSITIVE_PATTERNS
@@ -335,14 +373,9 @@ impl VulnerabilityCheck for SqlInjectionCheck {
             self.check_post_body(target, client).await
         } else {
             let params: Vec<String> = url::Url::parse(&target.url)
-                .map(|u| {
-                    u.query_pairs()
-                        .map(|(k, _)| k.to_string())
-                        .collect()
-                })
+                .map(|u| u.query_pairs().map(|(k, _)| k.to_string()).collect())
                 .unwrap_or_default();
-            self.check_with_params(&target.url, &params, client)
-                .await
+            self.check_with_params(&target.url, &params, client).await
         }
     }
 
@@ -416,14 +449,13 @@ impl SqlInjectionCheck {
                     let body_lower = resp_body.to_lowercase();
 
                     // Skip JSON/text responses
-                    if resp_ct.contains("application/json")
-                        || resp_ct.contains("text/plain")
-                    {
+                    if resp_ct.contains("application/json") || resp_ct.contains("text/plain") {
                         continue;
                     }
 
                     // Time-based: require delay AND body change
-                    if sqli_payload.is_time_based && elapsed.as_secs() >= 4
+                    if sqli_payload.is_time_based
+                        && elapsed.as_secs() >= 4
                         && resp_body != baseline_body
                     {
                         findings.push(
@@ -567,7 +599,7 @@ fn replace_form_param(body: &str, param: &str, new_value: &str) -> String {
 mod tests {
     use super::*;
 
-    // ── SqlInjectionCheck metadata ─────────────────────────────
+    // ÔöÇÔöÇ SqlInjectionCheck metadata ÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇ
 
     #[test]
     fn sqli_check_name() {
@@ -597,7 +629,7 @@ mod tests {
         assert!(check.needs_params());
     }
 
-    // ── SQLI_ERROR_SIGNATURES ──────────────────────────────────
+    // ÔöÇÔöÇ SQLI_ERROR_SIGNATURES ÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇ
 
     #[test]
     fn error_signatures_non_empty() {
@@ -611,7 +643,7 @@ mod tests {
         }
     }
 
-    // ── detect_sqli_error ──────────────────────────────────────
+    // ÔöÇÔöÇ detect_sqli_error ÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇ
 
     #[test]
     fn detect_sqli_error_mysql() {
@@ -660,7 +692,7 @@ mod tests {
         assert!(!detect_sqli_error(""));
     }
 
-    // ── extract_error_snippet ──────────────────────────────────
+    // ÔöÇÔöÇ extract_error_snippet ÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇ
 
     #[test]
     fn extract_error_snippet_finds_line() {
@@ -697,7 +729,7 @@ mod tests {
         assert!(!snippet.ends_with(' '));
     }
 
-    // ── SQLI_PAYLOADS ──────────────────────────────────────────
+    // ÔöÇÔöÇ SQLI_PAYLOADS ÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇ
 
     #[test]
     fn sqli_payloads_non_empty() {
@@ -734,7 +766,7 @@ mod tests {
         }
     }
 
-    // ── check() without params returns empty ───────────────────
+    // ÔöÇÔöÇ check() without params returns empty ÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇ
 
     #[tokio::test]
     async fn sqli_check_without_params_returns_empty() {

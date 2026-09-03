@@ -1,0 +1,593 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Burpi Dashboard</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+:root{--bg:#0d1117;--surface:#161b22;--border:#30363d;--text:#e6edf3;--text-dim:#8b949e;--accent:#58a6ff;--green:#3fb950;--red:#f85149;--orange:#d29922;--purple:#bc8cff;--pink:#f778ba}
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;background:var(--bg);color:var(--text);line-height:1.5}
+a{color:var(--accent);text-decoration:none}
+a:hover{text-decoration:underline}
+
+/* Header */
+.header{background:var(--surface);border-bottom:1px solid var(--border);padding:12px 24px;display:flex;align-items:center;justify-content:space-between}
+.header h1{font-size:18px;font-weight:600;display:flex;align-items:center;gap:8px}
+.header .logo{color:var(--green);font-family:monospace;font-weight:bold}
+.header .status{font-size:12px;color:var(--text-dim);display:flex;align-items:center;gap:6px}
+.header .dot{width:8px;height:8px;border-radius:50%;background:var(--green);animation:pulse 2s infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.4}}
+
+/* Tabs */
+.tabs{display:flex;gap:0;border-bottom:1px solid var(--border);background:var(--surface);padding:0 24px}
+.tab{padding:10px 16px;font-size:14px;color:var(--text-dim);cursor:pointer;border-bottom:2px solid transparent;transition:all .15s}
+.tab:hover{color:var(--text)}
+.tab.active{color:var(--accent);border-bottom-color:var(--accent);font-weight:500}
+
+/* Main content */
+.content{max-width:1200px;margin:0 auto;padding:24px}
+.panel{display:none}
+.panel.active{display:block}
+
+/* Metrics cards */
+.metrics-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:16px;margin-bottom:24px}
+.metric-card{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:20px}
+.metric-card .label{font-size:12px;color:var(--text-dim);text-transform:uppercase;letter-spacing:.5px;margin-bottom:8px}
+.metric-card .value{font-size:32px;font-weight:700;font-family:monospace}
+.metric-card .value.green{color:var(--green)}
+.metric-card .value.blue{color:var(--accent)}
+.metric-card .value.orange{color:var(--orange)}
+.metric-card .value.purple{color:var(--purple)}
+
+/* Tables */
+table{width:100%;border-collapse:collapse;background:var(--surface);border:1px solid var(--border);border-radius:8px;overflow:hidden}
+th{text-align:left;padding:12px 16px;font-size:12px;text-transform:uppercase;letter-spacing:.5px;color:var(--text-dim);border-bottom:1px solid var(--border);background:rgba(22,27,34,.8)}
+td{padding:10px 16px;border-bottom:1px solid var(--border);font-size:14px}
+tr:last-child td{border-bottom:none}
+tr:hover{background:rgba(88,166,255,.04)}
+
+/* Badges */
+.badge{display:inline-block;padding:2px 8px;border-radius:12px;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.3px}
+.badge.critical{background:rgba(248,81,73,.15);color:#f85149}
+.badge.high{background:rgba(210,153,34,.15);color:#d29922}
+.badge.medium{background:rgba(188,140,255,.15);color:#bc8cff}
+.badge.low{background:rgba(63,185,80,.15);color:#3fb950}
+.badge.info{background:rgba(139,148,158,.15);color:#8b949e}
+
+.method{font-family:monospace;font-weight:600;font-size:12px;padding:2px 6px;border-radius:4px;background:rgba(88,166,255,.1);color:var(--accent)}
+.status-2xx{color:var(--green)}
+.status-3xx{color:var(--accent)}
+.status-4xx{color:var(--orange)}
+.status-5xx{color:var(--red)}
+
+/* Changelog */
+.changelog-entry{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:20px;margin-bottom:16px}
+.changelog-entry .version{font-size:18px;font-weight:700;display:flex;align-items:center;gap:12px}
+.changelog-entry .date{font-size:13px;color:var(--text-dim);font-weight:400}
+.changelog-section{margin-top:12px}
+.changelog-section h4{font-size:13px;text-transform:uppercase;letter-spacing:.5px;color:var(--accent);margin-bottom:6px}
+.changelog-section ul{list-style:none;padding:0}
+.changelog-section li{padding:4px 0;font-size:14px;color:var(--text-dim);padding-left:16px;position:relative}
+.changelog-section li::before{content:'-';position:absolute;left:0;color:var(--border)}
+
+/* Report viewer */
+.report-frame{background:var(--surface);border:1px solid var(--border);border-radius:8px;overflow:hidden}
+.report-frame iframe{width:100%;height:80vh;border:none}
+.report-header{padding:12px 16px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center}
+.report-header .name{font-weight:600}
+.report-header .meta{font-size:12px;color:var(--text-dim)}
+.report-actions{display:flex;gap:8px}
+.btn{padding:6px 12px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);font-size:13px;cursor:pointer;transition:all .15s}
+.btn:hover{background:var(--border);border-color:var(--text-dim)}
+.btn.primary{background:var(--accent);color:#fff;border-color:var(--accent)}
+.btn.primary:hover{opacity:.9}
+
+/* Progress bar */
+.progress-bar{height:8px;background:var(--border);border-radius:4px;overflow:hidden;margin-top:8px}
+.progress-fill{height:100%;border-radius:4px;transition:width .3s}
+.progress-fill.green{background:var(--green)}
+.progress-fill.orange{background:var(--orange)}
+.progress-fill.red{background:var(--red)}
+
+/* Module grid */
+.module-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px;margin-bottom:24px}
+.module-card{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:16px}
+.module-card .name{font-weight:600;font-size:14px;margin-bottom:4px;font-family:monospace}
+.module-card .stats{font-size:12px;color:var(--text-dim);margin-bottom:8px}
+.module-card .tests-list{max-height:200px;overflow-y:auto;font-size:12px}
+.module-card .test-item{padding:3px 0;display:flex;align-items:center;gap:6px}
+.module-card .test-item .dot{width:6px;height:6px;border-radius:50%;flex-shrink:0}
+.module-card .test-item .dot.pass{background:var(--green)}
+.module-card .test-item .dot.fail{background:var(--red)}
+
+/* Check coverage */
+.check-row{display:flex;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--border)}
+.check-row:last-child{border-bottom:none}
+.check-name{font-family:monospace;font-weight:600;width:120px;flex-shrink:0}
+.check-bar{flex:1}
+.check-count{font-size:13px;color:var(--text-dim);width:80px;text-align:right;flex-shrink:0}
+
+/* Clippy issues */
+.clippy-issue{padding:8px 12px;border-left:3px solid var(--orange);margin-bottom:8px;background:rgba(210,153,34,.05);border-radius:0 6px 6px 0;font-size:13px}
+.clippy-issue.error{border-left-color:var(--red);background:rgba(248,81,73,.05)}
+.clippy-issue .loc{font-family:monospace;font-size:12px;color:var(--text-dim);margin-top:4px}
+
+/* Empty state */
+.empty{text-align:center;padding:48px;color:var(--text-dim)}
+.empty .icon{font-size:48px;margin-bottom:16px;opacity:.5}
+.empty p{font-size:14px}
+
+/* Spinner */
+.spinner{display:inline-block;width:16px;height:16px;border:2px solid var(--border);border-top-color:var(--accent);border-radius:50%;animation:spin .6s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* Time */
+.time{font-family:monospace;font-size:13px;color:var(--text-dim)}
+</style>
+</head>
+<body>
+<div class="header">
+  <h1><span class="logo">&gt;_</span> Burpi Dashboard</h1>
+  <div class="status"><span class="dot"></span> Live <span id="uptime" class="time"></span></div>
+</div>
+
+<div class="tabs">
+  <div class="tab active" data-tab="metrics">Metrics</div>
+  <div class="tab" data-tab="flows">Flows</div>
+  <div class="tab" data-tab="findings">Findings</div>
+  <div class="tab" data-tab="reports">Reports</div>
+  <div class="tab" data-tab="tests">Tests</div>
+  <div class="tab" data-tab="changelog">Changelog</div>
+</div>
+
+<div class="content">
+  <!-- Metrics Panel -->
+  <div class="panel active" id="metrics">
+    <div class="metrics-grid">
+      <div class="metric-card">
+        <div class="label">Flows Captured</div>
+        <div class="value blue" id="m-flows">-</div>
+      </div>
+      <div class="metric-card">
+        <div class="label">Findings</div>
+        <div class="value orange" id="m-findings">-</div>
+      </div>
+      <div class="metric-card">
+        <div class="label">Storage Size</div>
+        <div class="value purple" id="m-storage">-</div>
+      </div>
+      <div class="metric-card">
+        <div class="label">Server Uptime</div>
+        <div class="value green" id="m-uptime">-</div>
+      </div>
+    </div>
+    <h3 style="margin-bottom:12px;font-size:14px;color:var(--text-dim)">Recent Flows (last 10)</h3>
+    <table>
+      <thead><tr><th>Method</th><th>URL</th><th>Status</th><th>Time</th></tr></thead>
+      <tbody id="metrics-flows"></tbody>
+    </table>
+  </div>
+
+  <!-- Flows Panel -->
+  <div class="panel" id="flows">
+    <h2 style="font-size:16px;margin-bottom:16px">HTTP Flows</h2>
+    <table>
+      <thead><tr><th>ID</th><th>Method</th><th>URL</th><th>Status</th><th>Elapsed</th><th>Tags</th><th>Timestamp</th></tr></thead>
+      <tbody id="flows-body"></tbody>
+    </table>
+  </div>
+
+  <!-- Findings Panel -->
+  <div class="panel" id="findings">
+    <h2 style="font-size:16px;margin-bottom:16px">Vulnerability Findings</h2>
+    <table>
+      <thead><tr><th>Severity</th><th>Title</th><th>URL</th><th>Type</th><th>Confidence</th></tr></thead>
+      <tbody id="findings-body"></tbody>
+    </table>
+  </div>
+
+  <!-- Reports Panel -->
+  <div class="panel" id="reports">
+    <h2 style="font-size:16px;margin-bottom:16px">Scan Reports</h2>
+    <table>
+      <thead><tr><th>Filename</th><th>Size</th><th>Modified</th><th>Actions</th></tr></thead>
+      <tbody id="reports-body"></tbody>
+    </table>
+    <div id="report-viewer" style="display:none;margin-top:16px">
+      <div class="report-frame">
+        <div class="report-header">
+          <span class="name" id="report-name"></span>
+          <div class="report-actions">
+            <button class="btn" onclick="closeReport()">Close</button>
+            <button class="btn primary" onclick="downloadReport()">Download</button>
+          </div>
+        </div>
+        <iframe id="report-iframe" sandbox="allow-same-origin"></iframe>
+      </div>
+    </div>
+  </div>
+
+  <!-- Changelog Panel -->
+  <div class="panel" id="changelog">
+    <h2 style="font-size:16px;margin-bottom:16px">Changelog</h2>
+    <div id="changelog-body"></div>
+  </div>
+
+  <!-- Test Metrics Panel -->
+  <div class="panel" id="tests">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px">
+      <h2 style="font-size:16px">Test Metrics & Coverage</h2>
+      <button class="btn primary" onclick="refreshTests()" id="refresh-btn">Refresh Tests</button>
+    </div>
+    <div id="test-loading" style="text-align:center;padding:40px;color:var(--text-dim)">
+      <span class="spinner"></span> Loading test metrics...
+    </div>
+    <div id="test-content" style="display:none">
+      <!-- Summary cards -->
+      <div class="metrics-grid" id="test-summary-cards"></div>
+
+      <!-- Pass rate bar -->
+      <div style="background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:20px;margin-bottom:24px">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+          <span style="font-size:14px;font-weight:600">Overall Pass Rate</span>
+          <span id="pass-rate-text" style="font-family:monospace;font-size:18px;font-weight:700"></span>
+        </div>
+        <div class="progress-bar" style="height:12px">
+          <div class="progress-fill" id="pass-rate-bar" style="width:0%"></div>
+        </div>
+      </div>
+
+      <!-- Scanner Checks Coverage -->
+      <h3 style="font-size:14px;color:var(--text-dim);margin-bottom:12px">Scanner Checks Coverage</h3>
+      <div style="background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:16px;margin-bottom:24px">
+        <div id="checks-coverage"></div>
+      </div>
+
+      <!-- Clippy Status -->
+      <h3 style="font-size:14px;color:var(--text-dim);margin-bottom:12px">Clippy Analysis</h3>
+      <div id="clippy-status" style="background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:16px;margin-bottom:24px"></div>
+
+      <!-- Module Breakdown -->
+      <h3 style="font-size:14px;color:var(--text-dim);margin-bottom:12px">Tests by Module</h3>
+      <div class="module-grid" id="module-grid"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+// Tab switching
+document.querySelectorAll('.tab').forEach(tab => {
+  tab.addEventListener('click', () => {
+    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+    document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+    tab.classList.add('active');
+    document.getElementById(tab.dataset.tab).classList.add('active');
+    loadTab(tab.dataset.tab);
+  });
+});
+
+function fmtElapsed(s) {
+  if (s < 60) return s + 's';
+  if (s < 3600) return Math.floor(s/60) + 'm ' + (s%60) + 's';
+  return Math.floor(s/3600) + 'h ' + Math.floor((s%3600)/60) + 'm';
+}
+
+function statusClass(code) {
+  if (code >= 200 && code < 300) return 'status-2xx';
+  if (code >= 300 && code < 400) return 'status-3xx';
+  if (code >= 400 && code < 500) return 'status-4xx';
+  return 'status-5xx';
+}
+
+function escapeHtml(s) {
+  const d = document.createElement('div');
+  d.textContent = s;
+  return d.innerHTML;
+}
+
+async function fetchJSON(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(r.statusText);
+  return r.json();
+}
+
+async function loadMetrics() {
+  try {
+    const m = await fetchJSON('/api/metrics');
+    document.getElementById('m-flows').textContent = m.flow_count;
+    document.getElementById('m-findings').textContent = m.finding_count;
+    document.getElementById('m-storage').textContent = m.storage_size_human;
+    document.getElementById('m-uptime').textContent = fmtElapsed(m.uptime_seconds);
+    document.getElementById('uptime').textContent = 'up ' + fmtElapsed(m.uptime_seconds);
+
+    // Recent flows in metrics panel
+    const flows = await fetchJSON('/api/flows');
+    const tbody = document.getElementById('metrics-flows');
+    const recent = flows.slice(0, 10);
+    if (recent.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="4" style="text-align:center;color:var(--text-dim)">No flows captured yet</td></tr>';
+    } else {
+      tbody.innerHTML = recent.map(f => `<tr>
+        <td><span class="method">${escapeHtml(f.method)}</span></td>
+        <td style="max-width:400px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(f.url)}">${escapeHtml(f.url)}</td>
+        <td>${f.status ? `<span class="${statusClass(f.status)}">${f.status}</span>` : '<span class="time">pending</span>'}</td>
+        <td class="time">${f.elapsed_ms ? f.elapsed_ms + 'ms' : '-'}</td>
+      </tr>`).join('');
+    }
+  } catch (e) {
+    console.error('Metrics load error:', e);
+  }
+}
+
+async function loadFlows() {
+  try {
+    const flows = await fetchJSON('/api/flows');
+    const tbody = document.getElementById('flows-body');
+    if (flows.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--text-dim)">No flows yet</td></tr>';
+      return;
+    }
+    tbody.innerHTML = flows.map(f => `<tr>
+      <td class="time" title="${escapeHtml(f.id)}">${f.id.substring(0,8)}...</td>
+      <td><span class="method">${escapeHtml(f.method)}</span></td>
+      <td style="max-width:350px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(f.url)}">${escapeHtml(f.url)}</td>
+      <td>${f.status ? `<span class="${statusClass(f.status)}">${f.status}</span>` : '-'}</td>
+      <td class="time">${f.elapsed_ms ? f.elapsed_ms + 'ms' : '-'}</td>
+      <td>${f.tags.map(t => '<span class="badge info">' + escapeHtml(t) + '</span>').join(' ')}</td>
+      <td class="time">${new Date(f.timestamp).toLocaleString()}</td>
+    </tr>`).join('');
+  } catch (e) {
+    console.error('Flows load error:', e);
+  }
+}
+
+async function loadFindings() {
+  try {
+    const findings = await fetchJSON('/api/findings');
+    const tbody = document.getElementById('findings-body');
+    if (findings.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--text-dim)">No findings yet. Run a scan first.</td></tr>';
+      return;
+    }
+    tbody.innerHTML = findings.map(f => {
+      const v = f.finding;
+      const sev = (v.severity || 'info').toLowerCase();
+      return `<tr>
+        <td><span class="badge ${sev}">${escapeHtml(v.severity || 'INFO')}</span></td>
+        <td style="font-weight:500">${escapeHtml(v.title || '-')}</td>
+        <td style="max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(v.url || '')}">${escapeHtml(v.url || '-')}</td>
+        <td class="time">${escapeHtml(v.vulnerability_type || '-')}</td>
+        <td class="time">${escapeHtml(v.confidence || '-')}</td>
+      </tr>`;
+    }).join('');
+  } catch (e) {
+    console.error('Findings load error:', e);
+  }
+}
+
+let currentReport = null;
+
+async function loadReports() {
+  try {
+    const reports = await fetchJSON('/api/reports');
+    const tbody = document.getElementById('reports-body');
+    if (reports.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="4" style="text-align:center;color:var(--text-dim)">No reports found. Generate one with: burpi report --input findings.json --format html</td></tr>';
+      return;
+    }
+    tbody.innerHTML = reports.map(r => {
+      const size = r.size_bytes < 1024 ? r.size_bytes + ' B'
+        : r.size_bytes < 1048576 ? (r.size_bytes/1024).toFixed(1) + ' KB'
+        : (r.size_bytes/1048576).toFixed(1) + ' MB';
+      return `<tr>
+        <td style="font-weight:500">${escapeHtml(r.filename)}</td>
+        <td class="time">${size}</td>
+        <td class="time">${new Date(r.modified).toLocaleString()}</td>
+        <td><button class="btn" onclick="viewReport('${escapeHtml(r.filename)}')">View</button></td>
+      </tr>`;
+    }).join('');
+  } catch (e) {
+    console.error('Reports load error:', e);
+  }
+}
+
+async function viewReport(filename) {
+  try {
+    const r = await fetch('/api/reports/' + encodeURIComponent(filename));
+    const text = await r.text();
+    const iframe = document.getElementById('report-iframe');
+    iframe.srcdoc = text;
+    document.getElementById('report-name').textContent = filename;
+    document.getElementById('report-viewer').style.display = 'block';
+    currentReport = filename;
+  } catch (e) {
+    console.error('Report load error:', e);
+  }
+}
+
+function closeReport() {
+  document.getElementById('report-viewer').style.display = 'none';
+  document.getElementById('report-iframe').srcdoc = '';
+  currentReport = null;
+}
+
+function downloadReport() {
+  if (!currentReport) return;
+  const iframe = document.getElementById('report-iframe');
+  const blob = new Blob([iframe.srcdoc], { type: 'text/html' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = currentReport;
+  a.click();
+}
+
+async function loadChangelog() {
+  try {
+    const entries = await fetchJSON('/api/changelog');
+    const container = document.getElementById('changelog-body');
+    if (entries.length === 0) {
+      container.innerHTML = '<div class="empty"><div class="icon">📋</div><p>No changelog found. Add a releases.md to your project root.</p></div>';
+      return;
+    }
+    container.innerHTML = entries.map(e => `
+      <div class="changelog-entry">
+        <div class="version">${escapeHtml(e.version)} <span class="date">${escapeHtml(e.date)}</span></div>
+        ${e.sections.map(s => `
+          <div class="changelog-section">
+            <h4>${escapeHtml(s.title)}</h4>
+            <ul>${s.items.map(i => `<li>${escapeHtml(i)}</li>`).join('')}</ul>
+          </div>
+        `).join('')}
+      </div>
+    `).join('');
+  } catch (e) {
+    console.error('Changelog load error:', e);
+  }
+}
+
+async function loadTestMetrics() {
+  try {
+    const data = await fetchJSON('/api/test-metrics');
+    renderTestMetrics(data);
+  } catch (e) {
+    document.getElementById('test-loading').innerHTML =
+      '<div class="empty"><div class="icon">⚠️</div><p>Failed to load test metrics</p></div>';
+  }
+}
+
+function renderTestMetrics(data) {
+  document.getElementById('test-loading').style.display = 'none';
+  document.getElementById('test-content').style.display = 'block';
+
+  const s = data.summary;
+  // Summary cards
+  document.getElementById('test-summary-cards').innerHTML = `
+    <div class="metric-card">
+      <div class="label">Total Tests</div>
+      <div class="value blue">${s.total}</div>
+    </div>
+    <div class="metric-card">
+      <div class="label">Passed</div>
+      <div class="value green">${s.passed}</div>
+    </div>
+    <div class="metric-card">
+      <div class="label">Failed</div>
+      <div class="value ${s.failed > 0 ? 'red' : 'green'}">${s.failed}</div>
+    </div>
+    <div class="metric-card">
+      <div class="label">Duration</div>
+      <div class="value purple">${s.duration_ms < 1000 ? s.duration_ms + 'ms' : (s.duration_ms/1000).toFixed(1) + 's'}</div>
+    </div>
+  `;
+
+  // Pass rate bar
+  const rate = s.pass_rate;
+  const rateColor = rate >= 95 ? 'green' : rate >= 80 ? 'orange' : 'red';
+  document.getElementById('pass-rate-text').textContent = rate.toFixed(1) + '%';
+  document.getElementById('pass-rate-text').style.color = `var(--${rateColor === 'green' ? 'green' : rateColor === 'orange' ? 'orange' : 'red'})`;
+  const bar = document.getElementById('pass-rate-bar');
+  bar.style.width = rate + '%';
+  bar.className = 'progress-fill ' + rateColor;
+
+  // Checks coverage
+  const checksHtml = data.checks_coverage.map(c => {
+    const maxTests = Math.max(...data.checks_coverage.map(x => x.tests_count), 1);
+    const pct = (c.tests_count / maxTests * 100).toFixed(0);
+    return `<div class="check-row">
+      <div class="check-name">${escapeHtml(c.name)}</div>
+      <div class="check-bar">
+        <div class="progress-bar">
+          <div class="progress-fill ${c.tests_count > 0 ? 'green' : 'orange'}" style="width:${pct}%"></div>
+        </div>
+      </div>
+      <div class="check-count">${c.tests_count} tests</div>
+    </div>`;
+  }).join('');
+  document.getElementById('checks-coverage').innerHTML = checksHtml || '<div style="color:var(--text-dim);padding:8px">No checks found</div>';
+
+  // Clippy status
+  const cl = data.clippy;
+  let clippyHtml = `<div style="display:flex;gap:24px;margin-bottom:${cl.details.length > 0 ? '16px' : '0'}">
+    <span style="color:${cl.warnings > 0 ? 'var(--orange)' : 'var(--green)'}">
+      <strong>${cl.warnings}</strong> warnings
+    </span>
+    <span style="color:${cl.errors > 0 ? 'var(--red)' : 'var(--green)'}">
+      <strong>${cl.errors}</strong> errors
+    </span>
+    <span style="color:var(--text-dim)">
+      Last run: ${new Date(data.last_run).toLocaleString()}
+    </span>
+  </div>`;
+  if (cl.details.length > 0) {
+    clippyHtml += cl.details.map(i =>
+      `<div class="clippy-issue ${i.level === 'error' ? 'error' : ''}">
+        ${escapeHtml(i.message)}
+        <div class="loc">${escapeHtml(i.file)}:${i.line}</div>
+      </div>`
+    ).join('');
+  } else {
+    clippyHtml += '<div style="color:var(--green);font-size:13px">No clippy issues found</div>';
+  }
+  document.getElementById('clippy-status').innerHTML = clippyHtml;
+
+  // Module grid
+  const modules = data.modules.filter(m => m.total >= 1);
+  const gridHtml = modules.map(m => {
+    const rate = m.total > 0 ? (m.passed / m.total * 100).toFixed(0) : 0;
+    const testsList = m.tests.map(t =>
+      `<div class="test-item"><div class="dot ${t.status === 'passed' ? 'pass' : t.status === 'failed' ? 'fail' : ''}"></div><span>${escapeHtml(t.name)}</span></div>`
+    ).join('');
+    return `<div class="module-card">
+      <div class="name">${escapeHtml(m.name)}</div>
+      <div class="stats">${m.passed}/${m.total} passed (${rate}%)</div>
+      <div class="progress-bar" style="margin-bottom:8px">
+        <div class="progress-fill ${rate >= 95 ? 'green' : rate >= 80 ? 'orange' : 'red'}" style="width:${rate}%"></div>
+      </div>
+      <div class="tests-list">${testsList}</div>
+    </div>`;
+  }).join('');
+  document.getElementById('module-grid').innerHTML = gridHtml || '<div style="color:var(--text-dim)">No modules with tests</div>';
+}
+
+async function refreshTests() {
+  const btn = document.getElementById('refresh-btn');
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner"></span> Running...';
+  document.getElementById('test-loading').style.display = 'block';
+  document.getElementById('test-content').style.display = 'none';
+
+  try {
+    const data = await fetchJSON('/api/test-metrics/refresh');
+    renderTestMetrics(data);
+  } catch (e) {
+    document.getElementById('test-loading').innerHTML =
+      '<div class="empty"><div class="icon">⚠️</div><p>Failed to refresh tests</p></div>';
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = 'Refresh Tests';
+  }
+}
+
+function loadTab(name) {
+  switch(name) {
+    case 'metrics': loadMetrics(); break;
+    case 'flows': loadFlows(); break;
+    case 'findings': loadFindings(); break;
+    case 'reports': loadReports(); break;
+    case 'tests': loadTestMetrics(); break;
+    case 'changelog': loadChangelog(); break;
+  }
+}
+
+// Initial load
+loadMetrics();
+
+// Auto-refresh metrics every 5 seconds
+setInterval(() => {
+  const active = document.querySelector('.tab.active');
+  if (active && active.dataset.tab === 'metrics') loadMetrics();
+}, 5000);
+</script>
+</body>
+</html>

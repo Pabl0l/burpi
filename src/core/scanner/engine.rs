@@ -91,6 +91,7 @@ impl ScanEngine {
                     body: None,
                     content_type: None,
                     source: "link".to_string(),
+                    params: Vec::new(),
                 })
                 .collect();
             let form_targets = crawler::forms_to_targets(&forms);
@@ -104,6 +105,7 @@ impl ScanEngine {
                     body: None,
                     content_type: None,
                     source: "original".to_string(),
+                    params: Vec::new(),
                 },
             );
             targets
@@ -474,6 +476,6 @@ mod tests {
             depth: 0,
         };
         let engine = ScanEngine::new(config).unwrap();
-        assert_eq!(engine.registry().len(), 14);
+        assert_eq!(engine.registry().len(), 22);
     }
 }

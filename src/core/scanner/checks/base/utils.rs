@@ -17,6 +17,23 @@ pub async fn get_baseline(url: &str, client: &Client) -> String {
     }
 }
 
+/// Replace a parameter's value in a URL (or add it if missing)
+pub fn replace_url_param(url: &str, param: &str, payload: &str) -> Option<String> {
+    let parsed = url::Url::parse(url).ok()?;
+    let base = format!("{}{}", parsed.origin().ascii_serialization(), parsed.path());
+    let pairs: Vec<(String, String)> = parsed
+        .query_pairs()
+        .filter(|(k, _)| k.as_ref() != param)
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    let encoded_payload = urlencoding::encode(payload);
+    let mut result = format!("{}?{}={}", base, param, encoded_payload);
+    for (k, v) in &pairs {
+        result.push_str(&format!("&{}={}", k, urlencoding::encode(v)));
+    }
+    Some(result)
+}
+
 /// Send a request with a parameter and return the response body
 pub async fn send_with_param(
     url: &str,
@@ -24,10 +41,8 @@ pub async fn send_with_param(
     payload: &str,
     client: &Client,
 ) -> Option<String> {
-    let mut test_url = url::Url::parse(url).ok()?;
-    test_url.query_pairs_mut().append_pair(param, payload);
-
-    let resp = client.get(test_url.as_str()).send().await.ok()?;
+    let test_url = replace_url_param(url, param, payload)?;
+    let resp = client.get(&test_url).send().await.ok()?;
     resp.text().await.ok()
 }
 

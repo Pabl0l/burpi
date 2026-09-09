@@ -35,9 +35,11 @@ pub use base::{
 
 // Re-export vulnerability detectors
 pub use vulnerabilities::{
-    CommandInjectionCheck, CookieSecurityCheck, CorsCheck, CsrfCheck, DomIntruderCheck,
-    EndpointDiscoveryCheck, InfoDisclosureCheck, MethodTamperCheck, NucleiCheck, OpenRedirectCheck,
-    PathTraversalCheck, SecurityHeadersCheck, SqlInjectionCheck, SsrfCheck, XssCheck,
+    BruteForceCheck, CommandInjectionCheck, CookieSecurityCheck, CorsCheck, CsrfCheck,
+    DomIntruderCheck, EndpointDiscoveryCheck, FileUploadCheck, GraphQLCheck, InfoDisclosureCheck,
+    InsecureDeserializationCheck, IdorCheck, JwtAnalysisCheck, MethodTamperCheck, NucleiCheck,
+    OpenRedirectCheck, PathTraversalCheck, SecurityHeadersCheck, SqlInjectionCheck, SsrfCheck,
+    XssCheck,
 };
 
 /// Trait that every vulnerability check must implement.
@@ -79,19 +81,50 @@ pub trait VulnerabilityCheck: Send + Sync {
         client: &Client,
     ) -> BurpResult<Vec<Finding>> {
         if target.method == "POST" && target.body.as_deref().is_some_and(|b| !b.is_empty()) {
-            // For POST targets, extract param names from the body
-            let post_params: Vec<String> = target
-                .body
-                .as_deref()
-                .unwrap_or("")
-                .split('&')
-                .filter_map(|pair| {
-                    let key = pair.split('=').next()?;
-                    Some(urlencoding::decode(key).ok()?.to_string())
-                })
-                .collect();
-            self.check_with_params(&target.url, &post_params, client)
-                .await
+            // Check content type
+            let is_json = target
+                .content_type
+                .as_ref()
+                .map(|ct| ct.contains("json"))
+                .unwrap_or(false);
+
+            if is_json {
+                // For JSON bodies, extract parameter names from JSON
+                let json_params: Vec<String> = if let Ok(json) =
+                    serde_json::from_str::<serde_json::Value>(target.body.as_deref().unwrap())
+                {
+                    extract_json_params(&json)
+                } else {
+                    // Fallback to form body parsing
+                    target
+                        .body
+                        .as_deref()
+                        .unwrap_or("")
+                        .split('&')
+                        .filter_map(|pair| {
+                            let key = pair.split('=').next()?;
+                            Some(urlencoding::decode(key).ok()?.to_string())
+                        })
+                        .collect()
+                };
+
+                self.check_with_params(&target.url, &json_params, client)
+                    .await
+            } else {
+                // Form-encoded body
+                let post_params: Vec<String> = target
+                    .body
+                    .as_deref()
+                    .unwrap_or("")
+                    .split('&')
+                    .filter_map(|pair| {
+                        let key = pair.split('=').next()?;
+                        Some(urlencoding::decode(key).ok()?.to_string())
+                    })
+                    .collect();
+                self.check_with_params(&target.url, &post_params, client)
+                    .await
+            }
         } else {
             self.check_with_params(&target.url, params, client).await
         }
@@ -113,6 +146,28 @@ pub trait VulnerabilityCheck: Send + Sync {
 /// Registry of available vulnerability checks.
 pub struct CheckRegistry {
     checks: Vec<Box<dyn VulnerabilityCheck>>,
+}
+
+/// Extract parameter names from a JSON value recursively.
+fn extract_json_params(json: &serde_json::Value) -> Vec<String> {
+    let mut params = Vec::new();
+
+    match json {
+        serde_json::Value::Object(map) => {
+            for (key, value) in map {
+                params.push(key.clone());
+                params.extend(extract_json_params(value));
+            }
+        }
+        serde_json::Value::Array(arr) => {
+            for item in arr {
+                params.extend(extract_json_params(item));
+            }
+        }
+        _ => {}
+    }
+
+    params
 }
 
 impl CheckRegistry {
@@ -138,6 +193,14 @@ impl CheckRegistry {
         registry.register(Box::new(vulnerabilities::CorsCheck));
         registry.register(Box::new(vulnerabilities::MethodTamperCheck));
         registry.register(Box::new(vulnerabilities::DomIntruderCheck));
+        registry.register(Box::new(vulnerabilities::InsecureDeserializationCheck));
+        registry.register(Box::new(vulnerabilities::FileUploadCheck));
+        registry.register(Box::new(vulnerabilities::BruteForceCheck));
+        registry.register(Box::new(vulnerabilities::GraphQLCheck));
+        registry.register(Box::new(vulnerabilities::JwtAnalysisCheck));
+        registry.register(Box::new(vulnerabilities::IdorCheck));
+        registry.register(Box::new(vulnerabilities::MassAssignmentCheck));
+        registry.register(Box::new(vulnerabilities::XxeCheck));
 
         // Note: Nuclei is NOT registered by default because it requires an external binary.
         // Use CheckRegistry::with_nuclei() or register manually.
@@ -376,9 +439,9 @@ mod tests {
     }
 
     #[test]
-    fn registry_with_defaults_has_14() {
+    fn registry_with_defaults_has_20() {
         let reg = CheckRegistry::with_defaults();
-        assert_eq!(reg.len(), 14);
+        assert_eq!(reg.len(), 22);
         let names: Vec<&str> = reg.list_checks().iter().map(|(n, _)| *n).collect();
         assert!(names.contains(&"xss"));
         assert!(names.contains(&"sqli"));
@@ -393,6 +456,12 @@ mod tests {
         assert!(names.contains(&"cookie_security"));
         assert!(names.contains(&"cors"));
         assert!(names.contains(&"method_tamper"));
+        assert!(names.contains(&"insecure_deserialization"));
+        assert!(names.contains(&"file_upload"));
+        assert!(names.contains(&"brute_force"));
+        assert!(names.contains(&"graphql"));
+        assert!(names.contains(&"jwt"));
+        assert!(names.contains(&"idor"));
     }
 
     // ── Mock check behavior ────────────────────────────────────

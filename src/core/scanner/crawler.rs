@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 
 use reqwest::Client;
+use serde_json::Value;
+use tracing::info;
 use url::Url;
 
 /// Represents an input field discovered inside an HTML form.
@@ -27,6 +29,7 @@ pub struct ScanTarget {
     pub body: Option<String>,
     pub content_type: Option<String>,
     pub source: String,
+    pub params: Vec<String>,
 }
 
 /// Crawl a page and extract links and forms.
@@ -40,10 +43,39 @@ pub async fn crawl_page(
         Err(_) => return (Vec::new(), Vec::new()),
     };
 
-    let links = extract_links(&body, url, base_host);
-    let forms = extract_forms(&body, url, base_host);
+    // Only parse HTML if the response looks like HTML
+    // Otherwise skip link/form extraction for JSON, XML, etc.
+    let links = if looks_like_html(&body) {
+        extract_links(&body, url, base_host)
+    } else {
+        Vec::new()
+    };
+
+    let forms = if looks_like_html(&body) {
+        extract_forms(&body, url, base_host)
+    } else {
+        Vec::new()
+    };
 
     (links, forms)
+}
+
+/// Check if the response body looks like HTML (not JSON, XML, or other content).
+fn looks_like_html(body: &str) -> bool {
+    let trimmed = body.trim_start();
+    // HTML typically starts with <!DOCTYPE, <html, <head, <body, <div, etc.
+    // JSON starts with { or [
+    // XML starts with < but not <!DOCTYPE or <html
+    if trimmed.is_empty() {
+        return false;
+    }
+    let starts_with_angle = trimmed.starts_with('<');
+    if !starts_with_angle {
+        return false; // JSON, plain text, etc.
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("<!doctype") || lower.starts_with("<html") || lower.starts_with("<head")
+        || lower.starts_with("<body") || lower.starts_with("<div") || lower.starts_with("<form")
 }
 
 /// Extract <a href> links from HTML body, resolving relative URLs.
@@ -156,6 +188,348 @@ pub fn extract_forms(body: &str, base_url: &str, _base_host: &str) -> Vec<FormTa
     forms
 }
 
+/// Try to discover API endpoints from OpenAPI/Swagger specs and common API paths.
+pub async fn discover_api_endpoints(base_url: &str, client: &Client, base_host: &str) -> Vec<ScanTarget> {
+    let mut targets = Vec::new();
+
+    // Try common OpenAPI/Swagger spec locations
+    let spec_paths = [
+        "/swagger.json",
+        "/swagger/v1/swagger.json",
+        "/openapi.json",
+        "/api-docs",
+        "/api/swagger.json",
+        "/api/openapi.json",
+        "/docs/openapi.json",
+        "/v1/openapi.json",
+        "/v2/openapi.json",
+    ];
+
+    for path in &spec_paths {
+        if let Ok(mut base) = Url::parse(base_url) {
+            base.set_path(path);
+            let spec_url = base.as_str();
+            if let Ok(resp) = client.get(spec_url).send().await {
+                let status = resp.status();
+                if status.is_success() {
+                    if let Ok(text) = resp.text().await {
+                        if let Ok(spec) = serde_json::from_str::<Value>(&text) {
+                            let path_count = spec.get("paths").and_then(|p| p.as_object()).map(|p| p.len()).unwrap_or(0);
+                            info!("Found OpenAPI spec at {}, parsing {} paths", spec_url, path_count);
+                            let api_targets = parse_openapi_spec(&spec, base_url, base_host);
+                            let count = api_targets.len();
+                            info!("parse_openapi_spec returned {} targets", count);
+                            targets.extend(api_targets);
+                            if count > 0 {
+                                break; // Found a spec with targets, stop searching
+                            }
+                        } else {
+                            info!("Response at {} was not valid JSON", spec_url);
+                        }
+                    }
+                } else {
+                    info!("Spec URL {} returned status {}", spec_url, status);
+                }
+            } else {
+                info!("Failed to fetch spec URL {}", spec_url);
+            }
+        }
+    }
+
+    // Also discover endpoints from JSON responses
+    let json_targets = discover_endpoints_from_json(base_url, client, base_host).await;
+    targets.extend(json_targets);
+
+    // NEW: Discover endpoints from JavaScript bundles (SPA support)
+    let js_targets = crate::core::scanner::js_crawler::discover_endpoints_from_js(
+        base_url, client, base_host,
+    ).await;
+    info!("JS discovery returned {} targets", js_targets.len());
+    targets.extend(js_targets);
+
+    // NEW: Try JSON API index paths
+    let api_index_targets = crate::core::scanner::js_crawler::discover_json_api_paths(
+        base_url, client, base_host,
+    ).await;
+    info!("API index discovery returned {} targets", api_index_targets.len());
+    targets.extend(api_index_targets);
+
+    info!("API discovery found {} targets", targets.len());
+    targets
+}
+
+/// Parse an OpenAPI/Swagger spec and extract endpoints as ScanTargets.
+fn parse_openapi_spec(spec: &Value, base_url: &str, _base_host: &str) -> Vec<ScanTarget> {
+    let mut targets = Vec::new();
+
+    // Get base path from spec
+    // OpenAPI 2.0 uses "basePath", OpenAPI 3.x uses "servers"
+    let base_path = spec
+        .get("basePath")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+
+    // For OpenAPI 3.x, try to get server URL from servers array
+    let server_url = spec
+        .get("servers")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|srv| srv.as_str().or_else(|| srv.get("url").and_then(|u| u.as_str())))
+        .map(|s| s.trim_end_matches('/'))
+        .unwrap_or(base_url);
+
+    info!("parse_openapi_spec: base_path='{}', server_url='{}', base_url='{}'", base_path, server_url, base_url);
+
+    // Get paths object
+    if let Some(paths) = spec.get("paths").and_then(|v| v.as_object()) {
+        for (path, methods) in paths {
+            let full_path = format!("{}{}", base_path, path);
+            info!("parse_openapi_spec: processing path '{}', full_path='{}'", path, full_path);
+
+            // Check each HTTP method
+            for method in &["get", "post", "put", "delete", "patch"] {
+                if methods.get(*method).is_some() {
+                    let url = if server_url != base_url && !server_url.is_empty() && !server_url.starts_with("http") {
+                        format!("{}{}", base_url.trim_end_matches('/'), server_url)
+                    } else if server_url.starts_with("http") {
+                        format!("{}{}", server_url, path)
+                    } else {
+                        format!("{}{}", base_url.trim_end_matches('/'), full_path)
+                    };
+                    info!("parse_openapi_spec:   method={}, url='{}'", method, url);
+
+                    let body = if ["post", "put", "patch"].contains(method) {
+                        // Extract parameters from spec to build a sample body
+                        let body = extract_sample_body_from_spec(methods.get(*method).unwrap());
+                        Some(body)
+                    } else {
+                        None
+                    };
+
+                    let content_type = if body.is_some() {
+                        Some("application/json".to_string())
+                    } else {
+                        None
+                    };
+
+                    targets.push(ScanTarget {
+                        url,
+                        method: method.to_uppercase(),
+                        body,
+                        content_type,
+                        source: "openapi".to_string(),
+                        params: Vec::new(),
+                    });
+                }
+            }
+        }
+    }
+
+    targets
+}
+
+/// Extract a sample JSON body from OpenAPI spec parameters.
+/// Handles both OpenAPI 2.0 (parameters array) and OpenAPI 3.x (requestBody).
+fn extract_sample_body_from_spec(endpoint: &Value) -> String {
+    let mut body = serde_json::Map::new();
+
+    // OpenAPI 2.0: "parameters" array with name/type
+    if let Some(params) = endpoint.get("parameters").and_then(|v| v.as_array()) {
+        for param in params {
+            if let Some(name) = param.get("name").and_then(|v| v.as_str()) {
+                // Skip body params (they're handled by requestBody)
+                if param.get("in").and_then(|v| v.as_str()) == Some("body") {
+                    continue;
+                }
+                let default_value = match param.get("type").and_then(|v| v.as_str()) {
+                    Some("integer") | Some("number") => serde_json::json!(1),
+                    Some("boolean") => serde_json::json!(true),
+                    Some("array") => serde_json::json!([]),
+                    Some("object") => serde_json::json!({}),
+                    _ => serde_json::json!("test"),
+                };
+                body.insert(name.to_string(), default_value);
+            }
+        }
+    }
+
+    // OpenAPI 3.x: "requestBody" -> "content" -> "application/json" -> "schema" -> "properties"
+    if body.is_empty() {
+        if let Some(schema) = endpoint
+            .get("requestBody")
+            .and_then(|rb| rb.get("content"))
+            .and_then(|c| c.get("application/json"))
+            .and_then(|ct| ct.get("schema"))
+        {
+            extract_properties_from_schema(schema, &mut body);
+        }
+    }
+
+    // If still empty, try schema within parameters (body param)
+    if body.is_empty() {
+        if let Some(params) = endpoint.get("parameters").and_then(|v| v.as_array()) {
+            for param in params {
+                if param.get("in").and_then(|v| v.as_str()) == Some("body") {
+                    if let Some(schema) = param.get("schema") {
+                        extract_properties_from_schema(schema, &mut body);
+                    } else if let Some(_schema_ref) = param.get("$ref") {
+                        // Handle schema.$ref - simplified, just add generic test param
+                        body.insert("data".to_string(), serde_json::json!("test"));
+                    }
+                }
+            }
+        }
+    }
+
+    serde_json::to_string(&body).unwrap_or_else(|_| "{}".to_string())
+}
+
+/// Recursively extract properties from an OpenAPI schema.
+fn extract_properties_from_schema(schema: &Value, body: &mut serde_json::Map<String, serde_json::Value>) {
+    // Direct properties
+    if let Some(props) = schema.get("properties").and_then(|p| p.as_object()) {
+        for (name, prop_schema) in props {
+            let value = match prop_schema.get("type").and_then(|v| v.as_str()) {
+                Some("integer") | Some("number") => serde_json::json!(1),
+                Some("boolean") => serde_json::json!(true),
+                Some("array") => serde_json::json!([]),
+                Some("object") => {
+                    let mut nested = serde_json::Map::new();
+                    extract_properties_from_schema(prop_schema, &mut nested);
+                    serde_json::Value::Object(nested)
+                }
+                Some(t) if t.starts_with("string") || t.starts_with("email") || t.starts_with("password") || t.starts_with("name") => {
+                    serde_json::json!("test")
+                }
+                _ => serde_json::json!("test"),
+            };
+            body.insert(name.clone(), value);
+        }
+    }
+
+    // Schema with example/default
+    if body.is_empty() {
+        if let Some(example) = schema.get("example").or_else(|| schema.get("default")) {
+            if let Some(obj) = example.as_object() {
+                for (name, value) in obj {
+                    body.insert(name.clone(), value.clone());
+                }
+            }
+        }
+    }
+
+    // AllOf/OneOf/AnyOf - recurse into each
+    for key in &["allOf", "oneOf", "anyOf"] {
+        if let Some(arr) = schema.get(*key).and_then(|v| v.as_array()) {
+            for sub_schema in arr {
+                extract_properties_from_schema(sub_schema, body);
+            }
+        }
+    }
+}
+
+/// Discover endpoints by analyzing JSON responses for URLs/paths.
+async fn discover_endpoints_from_json(
+    base_url: &str,
+    client: &Client,
+    base_host: &str,
+) -> Vec<ScanTarget> {
+    let mut targets = Vec::new();
+
+    // Common API path patterns to probe
+    let api_paths = [
+        "/api",
+        "/api/v1",
+        "/api/v2",
+        "/api/users",
+        "/api/user",
+        "/api/login",
+        "/api/auth",
+        "/api/search",
+        "/api/products",
+        "/api/items",
+        "/api/data",
+        "/graphql",
+        "/v1/graphql",
+        "/query",
+    ];
+
+    let base = match Url::parse(base_url) {
+        Ok(u) => u,
+        Err(_) => return targets,
+    };
+
+    for path in &api_paths {
+        let mut url = base.clone();
+        url.set_path(path);
+
+        if let Ok(resp) = client.get(url.as_str()).send().await {
+            let status = resp.status();
+            let content_type = resp
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+
+            if status.is_success() && content_type.contains("json") {
+                if let Ok(text) = resp.text().await {
+                    if let Ok(json) = serde_json::from_str::<Value>(&text) {
+                        // Extract URLs from JSON response
+                        let discovered_urls = extract_urls_from_json(&json, base_host);
+                        for discovered_url in discovered_urls {
+                            targets.push(ScanTarget {
+                                url: discovered_url,
+                                method: "GET".to_string(),
+                                body: None,
+                                content_type: None,
+                                source: "json_response".to_string(),
+                                params: Vec::new(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    targets
+}
+
+/// Extract URLs from JSON values recursively.
+fn extract_urls_from_json(json: &Value, base_host: &str) -> Vec<String> {
+    let mut urls = Vec::new();
+
+    match json {
+        Value::String(s) => {
+            // Check if it looks like a URL or path
+            if s.starts_with('/') || s.starts_with("http") {
+                if let Ok(url) = Url::parse(s) {
+                    if url.host_str() == Some(base_host) {
+                        urls.push(url.to_string());
+                    }
+                } else if s.starts_with('/') {
+                    // Relative path, construct full URL
+                    urls.push(format!("http://{}{}", base_host, s));
+                }
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                urls.extend(extract_urls_from_json(item, base_host));
+            }
+        }
+        Value::Object(map) => {
+            for (_, value) in map {
+                urls.extend(extract_urls_from_json(value, base_host));
+            }
+        }
+        _ => {}
+    }
+
+    urls
+}
+
 /// Convert discovered forms into ScanTarget objects for the scanner.
 pub fn forms_to_targets(forms: &[FormTarget]) -> Vec<ScanTarget> {
     let mut targets = Vec::new();
@@ -196,6 +570,7 @@ pub fn forms_to_targets(forms: &[FormTarget]) -> Vec<ScanTarget> {
                     body: Some(body),
                     content_type: Some("application/x-www-form-urlencoded".to_string()),
                     source: "form".to_string(),
+                    params,
                 });
             }
             _ => {
@@ -212,6 +587,7 @@ pub fn forms_to_targets(forms: &[FormTarget]) -> Vec<ScanTarget> {
                     body: None,
                     content_type: None,
                     source: "form".to_string(),
+                    params,
                 });
             }
         }
@@ -255,6 +631,7 @@ pub async fn crawl_site(
             body: None,
             content_type: None,
             source: "link".to_string(),
+            params: Vec::new(),
         });
 
         // Add form targets
@@ -270,6 +647,12 @@ pub async fn crawl_site(
             }
         }
     }
+
+    // Phase 2: Discover API endpoints from OpenAPI specs and JSON responses
+    info!("Starting API-aware endpoint discovery...");
+    let api_targets = discover_api_endpoints(start_url, client, &base_host).await;
+    info!("API discovery returned {} targets", api_targets.len());
+    all_targets.extend(api_targets);
 
     all_targets
 }

@@ -1,7 +1,7 @@
 # AGENTS.md — Burpi AI Agent Reference
 
 > This is the single-source reference for AI coding agents working on the Burpi project.
-> Consolidated from the full plan files (PLAN.md, fase1-7.md). Updated: 2026-08-30.
+> Consolidated from the full plan files (PLAN.md, fase1-7.md). Updated: 2026-09-05.
 
 ## Project Overview
 

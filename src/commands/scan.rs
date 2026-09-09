@@ -26,7 +26,20 @@ pub async fn execute(args: ScanArgs) -> BurpResult<()> {
             "headers".into(),
             "info_disc".into(),
             "endpoints".into(),
-            "nuclei".into(),
+            "csrf".into(),
+            "ssrf".into(),
+            "cmd_inj".into(),
+            "path_traversal".into(),
+            "cookie_security".into(),
+            "cors".into(),
+            "method_tamper".into(),
+            "dom_intruder".into(),
+            "insecure_deserialization".into(),
+            "file_upload".into(),
+            "brute_force".into(),
+            "graphql".into(),
+            "jwt".into(),
+            "idor".into(),
         ]
     } else {
         check_names

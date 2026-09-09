@@ -13,8 +13,10 @@ pub struct ScanArgs {
     pub target: String,
 
     /// Checks a ejecutar, separados por coma.
-    /// Opciones: xss, sqli, redirect, headers, info_disc, endpoints, nuclei, all.
-    #[arg(long, default_value = "xss,sqli,redirect,headers,info_disc,endpoints")]
+    /// Opciones: xss, sqli, redirect, headers, info_disc, endpoints, csrf, ssrf, cmd_inj,
+    /// path_traversal, cookie_security, cors, method_tamper, dom_intruder, insecure_deserialization,
+    /// file_upload, brute_force, graphql, jwt, idor, mass_assignment, xxe, nuclei, all.
+    #[arg(long, default_value = "xss,sqli,redirect,headers,info_disc,endpoints,csrf,ssrf,cmd_inj,path_traversal,cookie_security,cors,method_tamper,dom_intruder,insecure_deserialization,file_upload,brute_force,graphql,jwt,idor,mass_assignment,xxe")]
     pub checks: String,
 
     /// Seguir redirects automáticamente.

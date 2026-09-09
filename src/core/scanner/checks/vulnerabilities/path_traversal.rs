@@ -1,10 +1,10 @@
 use async_trait::async_trait;
 use regex::Regex;
 use reqwest::Client;
-use url::Url;
 
 use crate::core::scanner::checks::base::targets::extract_all_params;
 use crate::core::scanner::checks::VulnerabilityCheck;
+use crate::core::scanner::crawler::ScanTarget;
 use crate::core::scanner::findings::{Confidence, Evidence, Finding, Severity, VulnerabilityType};
 use crate::shared::error::BurpResult;
 
@@ -137,37 +137,35 @@ pub const FILE_EXTENSIONS: &[&str] = &[
     ".yml",
 ];
 
-/// Indicators that path traversal was successful
+/// Indicators that path traversal was successful — ONLY true file-system content.
+/// Common HTML tags and generic words are excluded to prevent false positives.
 pub const PATH_TRAVERSAL_SUCCESS_INDICATORS: &[&str] = &[
-    "root:x:",
-    "daemon:x:",
-    "bin/x:",
+    // /etc/passwd content
+    "root:x:0:0",
+    "daemon:x:1:1",
+    "bin:x:2:2",
+    "sys:x:3:3",
+    "mail:x:8:",
+    "www-data:x:33:",
+    // Directory listing indicators
+    "total ",
+    "drwxr-xr-x",
+    "drwxr-xr-x",
+    "-rw-r--r--",
+    // Config file content
     "[extensions]",
     "[core]",
+    // PHP/ASP source leaking
     "<?php",
-    "<?",
-    "<html",
-    "<!DOCTYPE",
-    "root:",
-    "total ",
-    "drwx",
-    "-rw-r",
-    "File not found",
-    "No such file",
-    "Cannot open",
-    "Access denied",
+    "<?=",
+    // Linux-specific file markers
+    "KERNELVERSION",
+    "PRETTY_NAME",
+    "DISTRIB_ID",
+    // Error messages that confirm traversal
+    "No such file or directory",
     "Permission denied",
-    "Forbidden",
-    "root@",
-    "admin@",
-    "password",
-    "secret",
-    "api_key",
-    "token",
-    "private",
-    "database",
-    "mysql",
-    "postgres",
+    "failed to open stream",
 ];
 
 #[async_trait]
@@ -199,19 +197,17 @@ impl VulnerabilityCheck for PathTraversalCheck {
     ) -> BurpResult<Vec<Finding>> {
         let mut findings = Vec::new();
 
-        let parsed_url = Url::parse(url)
-            .map_err(|e| crate::shared::error::BurpError::InvalidInput(e.to_string()))?;
-
         // Test each parameter with path traversal payloads
         for param in params {
             for (payload, _description) in PATH_TRAVERSAL_PAYLOADS {
-                let mut test_url = parsed_url.clone();
-                test_url.query_pairs_mut().append_pair(param, payload);
+                let test_url = match crate::core::scanner::checks::base::utils::replace_url_param(url, param, payload) {
+                    Some(u) => u,
+                    None => continue,
+                };
 
-                let response = client.get(test_url.as_str()).send().await;
+                let response = client.get(&test_url).send().await;
 
                 if let Ok(resp) = response {
-                    let status = resp.status().as_u16();
                     let body = resp.text().await.unwrap_or_default();
                     let body_lower = body.to_lowercase();
 
@@ -220,25 +216,20 @@ impl VulnerabilityCheck for PathTraversalCheck {
                         .iter()
                         .any(|indicator| body_lower.contains(&indicator.to_lowercase()));
 
-                    // Check if the payload appears in the response (reflection)
-                    let is_reflected = body.contains(payload);
-
                     // Check for common sensitive file content
-                    let contains_sensitive_data = body_lower.contains("root:x:")
-                        || body_lower.contains("password")
-                        || body_lower.contains("secret")
-                        || body_lower.contains("api_key");
+                    let contains_sensitive_data = body_lower.contains("root:x:0:0")
+                        || body_lower.contains("daemon:x:1:1")
+                        || body_lower.contains("www-data:");
 
                     // Check for directory listing
                     let is_directory_listing = body.contains("<title>Index of")
                         || body.contains("Directory listing")
                         || body.contains("Parent Directory");
 
+                    // Must have at least one strong indicator — never flag on status 200 alone
                     if is_traversal_successful
-                        || is_reflected
                         || contains_sensitive_data
                         || is_directory_listing
-                        || (status == 200 && !body.is_empty())
                     {
                         let mut confidence = Confidence::Tentative;
                         let mut severity = Severity::Medium;
@@ -300,6 +291,22 @@ impl VulnerabilityCheck for PathTraversalCheck {
         findings.extend(self.check_with_extensions(url, params, client).await?);
 
         Ok(findings)
+    }
+
+    async fn check_with_target(
+        &self,
+        target: &ScanTarget,
+        params: &[String],
+        client: &Client,
+    ) -> BurpResult<Vec<Finding>> {
+        let params = if params.is_empty() {
+            url::Url::parse(&target.url)
+                .map(|u| u.query_pairs().map(|(k, _)| k.to_string()).collect())
+                .unwrap_or_default()
+        } else {
+            params.to_vec()
+        };
+        self.check_with_params(&target.url, &params, client).await
     }
 
     async fn check(&self, url: &str, client: &Client) -> BurpResult<Vec<Finding>> {
@@ -384,9 +391,15 @@ impl PathTraversalCheck {
         Ok(findings)
     }
 
-    /// Check for path traversal via headers
+    /// Check for path traversal via headers — compare against baseline to avoid FPs.
     async fn check_header_traversal(&self, url: &str, client: &Client) -> BurpResult<Vec<Finding>> {
         let mut findings = Vec::new();
+
+        // Get baseline response without malicious headers
+        let baseline_body = match client.get(url).send().await {
+            Ok(resp) => resp.text().await.unwrap_or_default(),
+            Err(_) => return Ok(findings),
+        };
 
         let headers_to_test = &[
             "User-Agent",
@@ -412,18 +425,27 @@ impl PathTraversalCheck {
 
                 if let Ok(resp) = response {
                     let body = resp.text().await.unwrap_or_default();
+
+                    // Response must DIFFER from baseline — same body means header is ignored
+                    if body == baseline_body {
+                        continue;
+                    }
+
                     let body_lower = body.to_lowercase();
 
                     let is_traversal_successful = PATH_TRAVERSAL_SUCCESS_INDICATORS
                         .iter()
                         .any(|indicator| body_lower.contains(&indicator.to_lowercase()));
 
-                    if is_traversal_successful {
+                    // Also detect if the payload itself was reflected (potential log injection)
+                    let is_reflected = body.contains(payload) && !baseline_body.contains(payload);
+
+                    if is_traversal_successful || is_reflected {
                         findings.push(
                             Finding::new(
                                 VulnerabilityType::InformationDisclosure,
                                 Severity::High,
-                                Confidence::Firm,
+                                Confidence::Tentative,
                                 format!("Path Traversal via header '{}'", header_name),
                                 url.to_string(),
                                 Evidence {
@@ -431,7 +453,7 @@ impl PathTraversalCheck {
                                         "GET {} with header {}: {}",
                                         url, header_name, payload
                                     ),
-                                    response: "Path traversal successful via header".to_string(),
+                                    response: "Response differs from baseline and contains traversal indicators".to_string(),
                                     response_snippet: Some(body.clone()),
                                     payload: Some(payload.to_string()),
                                     highlighting: None,
@@ -439,7 +461,7 @@ impl PathTraversalCheck {
                             )
                             .with_description(&format!(
                                 "Path traversal vulnerability detected via header '{}'. \
-                                 The payload '{}' was executed successfully.",
+                                 The payload '{}' caused the response to differ from baseline and contains file-system content.",
                                 header_name, payload
                             ))
                             .with_remediation(
@@ -468,28 +490,28 @@ impl PathTraversalCheck {
     ) -> BurpResult<Vec<Finding>> {
         let mut findings = Vec::new();
 
-        let parsed_url = Url::parse(url)
-            .map_err(|e| crate::shared::error::BurpError::InvalidInput(e.to_string()))?;
-
         // For each parameter, try common traversal payloads with different extensions
         for param in params {
             for extension in FILE_EXTENSIONS {
                 let traversal_payload = "../../../../etc/passwd";
                 let payload = format!("{}{}", traversal_payload, extension);
 
-                let mut test_url = parsed_url.clone();
-                test_url.query_pairs_mut().append_pair(param, &payload);
+                let test_url = match crate::core::scanner::checks::base::utils::replace_url_param(url, param, &payload) {
+                    Some(u) => u,
+                    None => continue,
+                };
 
-                let response = client.get(test_url.as_str()).send().await;
+                let response = client.get(&test_url).send().await;
 
                 if let Ok(resp) = response {
                     let body = resp.text().await.unwrap_or_default();
 
                     // Check if we got file content
                     if !body.is_empty() && body != "File not found" && body != "Not found" {
-                        // Check if this looks like a file content
-                        if body.contains("root:x:") || body.contains("<?") || body.contains("<html")
-                        {
+                        // Check if this looks like actual file content (not a normal HTML page)
+                        let is_file_content = body.contains("root:x:")
+                            || (body.starts_with("<?") && !body.contains("<html"));
+                        if is_file_content {
                             findings.push(
                                 Finding::new(
                                     VulnerabilityType::InformationDisclosure,

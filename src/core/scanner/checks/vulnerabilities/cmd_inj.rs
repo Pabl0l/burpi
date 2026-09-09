@@ -1,10 +1,10 @@
 use async_trait::async_trait;
 use regex::Regex;
 use reqwest::Client;
-use url::Url;
 
 use crate::core::scanner::checks::base::targets::extract_all_params;
 use crate::core::scanner::checks::VulnerabilityCheck;
+use crate::core::scanner::crawler::ScanTarget;
 use crate::core::scanner::findings::{Confidence, Evidence, Finding, Severity, VulnerabilityType};
 use crate::shared::error::BurpResult;
 
@@ -194,30 +194,46 @@ impl VulnerabilityCheck for CommandInjectionCheck {
     ) -> BurpResult<Vec<Finding>> {
         let mut findings = Vec::new();
 
-        let parsed_url = Url::parse(url)
-            .map_err(|e| crate::shared::error::BurpError::InvalidInput(e.to_string()))?;
+        // Get baseline response for comparison
+        let baseline_body = match client.get(url).send().await {
+            Ok(r) => r.text().await.unwrap_or_default(),
+            Err(_) => String::new(),
+        };
 
         // Test each parameter with command injection payloads
         for param in params {
             for (payload, _description, is_time_based) in CMD_INJ_PAYLOADS {
-                let mut test_url = parsed_url.clone();
-                test_url.query_pairs_mut().append_pair(param, payload);
+                let test_url = match crate::core::scanner::checks::base::utils::replace_url_param(url, param, payload) {
+                    Some(u) => u,
+                    None => continue,
+                };
 
                 let start = std::time::Instant::now();
-                let response = client.get(test_url.as_str()).send().await;
+                let response = client.get(&test_url).send().await;
                 let elapsed = start.elapsed();
 
                 if let Ok(resp) = response {
                     let body = resp.text().await.unwrap_or_default();
+
+                    // Response must differ from baseline
+                    if body == baseline_body {
+                        continue;
+                    }
+
                     let body_lower = body.to_lowercase();
+                    let baseline_lower = baseline_body.to_lowercase();
 
                     // Check if the response contains indicators of successful command injection
+                    // Only flag if the indicator is NEW (not in baseline)
                     let is_injection_successful = CMD_INJ_SUCCESS_INDICATORS
                         .iter()
-                        .any(|indicator| body_lower.contains(&indicator.to_lowercase()));
+                        .any(|indicator| {
+                            let ind_lower = indicator.to_lowercase();
+                            body_lower.contains(&ind_lower) && !baseline_lower.contains(&ind_lower)
+                        });
 
-                    // Check if the payload appears in the response (reflection)
-                    let is_reflected = body.contains(payload);
+                    // Check if the payload appears in the response (reflection, not in baseline)
+                    let is_reflected = body.contains(payload) && !baseline_body.contains(payload);
 
                     // For time-based payloads, check if the response took significantly longer
                     let is_time_based_success = *is_time_based && elapsed.as_secs() >= 3;
@@ -282,6 +298,22 @@ impl VulnerabilityCheck for CommandInjectionCheck {
         Ok(findings)
     }
 
+    async fn check_with_target(
+        &self,
+        target: &ScanTarget,
+        params: &[String],
+        client: &Client,
+    ) -> BurpResult<Vec<Finding>> {
+        let params = if params.is_empty() {
+            url::Url::parse(&target.url)
+                .map(|u| u.query_pairs().map(|(k, _)| k.to_string()).collect())
+                .unwrap_or_default()
+        } else {
+            params.to_vec()
+        };
+        self.check_with_params(&target.url, &params, client).await
+    }
+
     async fn check(&self, url: &str, client: &Client) -> BurpResult<Vec<Finding>> {
         let params = extract_all_params(url, None);
         self.check_with_params(url, &params, client).await
@@ -297,6 +329,12 @@ impl CommandInjectionCheck {
         client: &Client,
     ) -> BurpResult<Vec<Finding>> {
         let mut findings = Vec::new();
+
+        // Get baseline for comparison
+        let baseline_body = match client.get(url).send().await {
+            Ok(r) => r.text().await.unwrap_or_default(),
+            Err(_) => String::new(),
+        };
 
         // Try to find a form on the page first
         let response = client.get(url).send().await;
@@ -316,11 +354,21 @@ impl CommandInjectionCheck {
 
                     if let Ok(post_resp) = post_response {
                         let post_body = post_resp.text().await.unwrap_or_default();
+
+                        // Skip if same as baseline
+                        if post_body == baseline_body {
+                            continue;
+                        }
+
                         let post_body_lower = post_body.to_lowercase();
+                        let baseline_lower = baseline_body.to_lowercase();
 
                         let is_injection_successful = CMD_INJ_SUCCESS_INDICATORS
                             .iter()
-                            .any(|indicator| post_body_lower.contains(&indicator.to_lowercase()));
+                            .any(|indicator| {
+                                let ind_lower = indicator.to_lowercase();
+                                post_body_lower.contains(&ind_lower) && !baseline_lower.contains(&ind_lower)
+                            });
 
                         if is_injection_successful {
                             let form_action_clone = form_action.clone();
@@ -373,6 +421,12 @@ impl CommandInjectionCheck {
     async fn check_header_injection(&self, url: &str, client: &Client) -> BurpResult<Vec<Finding>> {
         let mut findings = Vec::new();
 
+        // Get baseline for comparison
+        let baseline_body = match client.get(url).send().await {
+            Ok(r) => r.text().await.unwrap_or_default(),
+            Err(_) => String::new(),
+        };
+
         let headers_to_test = &[
             "User-Agent",
             "Referer",
@@ -395,11 +449,21 @@ impl CommandInjectionCheck {
 
                 if let Ok(resp) = response {
                     let body = resp.text().await.unwrap_or_default();
+
+                    // Skip if same as baseline
+                    if body == baseline_body {
+                        continue;
+                    }
+
                     let body_lower = body.to_lowercase();
+                    let baseline_lower = baseline_body.to_lowercase();
 
                     let is_injection_successful = CMD_INJ_SUCCESS_INDICATORS
                         .iter()
-                        .any(|indicator| body_lower.contains(&indicator.to_lowercase()));
+                        .any(|indicator| {
+                            let ind_lower = indicator.to_lowercase();
+                            body_lower.contains(&ind_lower) && !baseline_lower.contains(&ind_lower)
+                        });
 
                     if is_injection_successful {
                         findings.push(

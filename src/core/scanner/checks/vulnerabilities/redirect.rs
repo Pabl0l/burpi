@@ -69,10 +69,12 @@ impl VulnerabilityCheck for OpenRedirectCheck {
         // Check existing URL parameters
         for (param, _) in parsed_url.query_pairs() {
             for payload in REDIRECT_PAYLOADS {
-                let mut test_url = parsed_url.clone();
-                test_url.query_pairs_mut().append_pair(&param, payload);
+                let test_url = match crate::core::scanner::checks::base::utils::replace_url_param(url, &param, payload) {
+                    Some(u) => u,
+                    None => continue,
+                };
 
-                let response = no_redirect_client.get(test_url.as_str()).send().await;
+                let response = no_redirect_client.get(&test_url).send().await;
 
                 if let Ok(resp) = response {
                     let status = resp.status().as_u16();
@@ -129,17 +131,28 @@ impl VulnerabilityCheck for OpenRedirectCheck {
             }
         }
 
-        // Check common redirect parameters not yet in URL
+        // Check common redirect parameters not yet in URL.
+        //
+        // IMPORTANT: test each candidate param in ISOLATION on a clean base URL
+        // (scheme + host + path, no query). If we kept the existing vulnerable
+        // param in the URL, the redirect would be misattributed to every candidate
+        // param and produce a flood of false positives.
         for param in REDIRECT_PARAMS {
             if parsed_url.query_pairs().any(|(k, _)| k == *param) {
                 continue;
             }
 
             for payload in &REDIRECT_PAYLOADS[..3] {
-                let mut test_url = parsed_url.clone();
-                test_url.query_pairs_mut().append_pair(param, payload);
+                // Build a clean base URL without any query string
+                let base = format!(
+                    "{}://{}",
+                    parsed_url.scheme(),
+                    parsed_url.host_str().unwrap_or("")
+                );
+                let mut clean = url::Url::parse(&format!("{}{}", base, parsed_url.path())).unwrap();
+                clean.query_pairs_mut().append_pair(param, payload);
 
-                let response = no_redirect_client.get(test_url.as_str()).send().await;
+                let response = no_redirect_client.get(clean.as_str()).send().await;
 
                 if let Ok(resp) = response {
                     let status = resp.status().as_u16();
@@ -158,7 +171,7 @@ impl VulnerabilityCheck for OpenRedirectCheck {
                                         ),
                                         url.to_string(),
                                         Evidence {
-                                            request: format!("GET {}?{}={}", url, param, payload),
+                                            request: format!("GET {}?{}={}", clean.as_str(), param, payload),
                                             response: format!(
                                                 "{} Location: {}",
                                                 status, location_str

@@ -1,7 +1,6 @@
 use async_trait::async_trait;
 use regex::Regex;
 use reqwest::Client;
-use url::Url;
 
 use crate::core::scanner::checks::base::targets::extract_all_params;
 use crate::core::scanner::checks::VulnerabilityCheck;
@@ -13,6 +12,13 @@ pub struct SsrfCheck;
 
 /// Common SSRF payloads - these are URLs that might trigger internal requests
 pub const SSRF_PAYLOADS: &[&str] = &[
+    // File protocol (LFI via SSRF) — strongest signal AND fastest (no network call),
+    // so these run first before slower internal-IP probes can hit the check timeout
+    "file:///etc/passwd",
+    "file:///etc/shadow",
+    "file:///etc/hosts",
+    "file:///var/www/html",
+    "file:///proc/self/environ",
     // Localhost and loopback
     "http://localhost",
     "http://127.0.0.1",
@@ -38,12 +44,6 @@ pub const SSRF_PAYLOADS: &[&str] = &[
     "http://dev",
     "http://staging",
     "http://test",
-    // File protocol (LFI via SSRF)
-    "file:///etc/passwd",
-    "file:///etc/shadow",
-    "file:///etc/hosts",
-    "file:///var/www/html",
-    "file:///proc/self/environ",
     // Cloud metadata endpoints
     "http://169.254.169.254/latest/meta-data/",
     "http://169.254.169.254/latest/user-data/",
@@ -118,26 +118,30 @@ pub const SSRF_HEADERS: &[&str] = &[
     "From",
 ];
 
-/// Indicators that an SSRF was successful
+/// Indicators that an SSRF was truly successful.
+///
+/// IMPORTANT: these must be CONTENT markers that only appear when the server
+/// actually retrieved an internal resource — NOT words that appear inside the
+/// SSRF payload itself (e.g. "localhost", "127.0.0.1", "internal"). If a
+/// payload is simply reflected/echoed by the server, its own substrings would
+/// match those words and produce false positives.
 pub const SSRF_SUCCESS_INDICATORS: &[&str] = &[
-    "localhost",
-    "127.0.0.1",
-    "internal",
-    "intranet",
-    "root:x:",
-    "daemon:x:",
-    "mysql",
-    "postgres",
-    "redis",
-    "mongodb",
-    "amazon",
-    "aws",
-    "metadata",
-    "secret",
-    "password",
-    "api_key",
-    "token",
-    "private",
+    // Local file content leaked via file://
+    "root:x:0:0",
+    "daemon:x:1:1",
+    "www-data:x:",
+    // Cloud metadata content (AWS / GCP / Azure)
+    "instance-id",
+    "ami-id",
+    "instance_type",
+    "security-credentials",
+    "computemetadata",
+    "local-ipv4",
+    // Internal service content markers
+    "redis_version",
+    "mysql_native_password",
+    "server version",
+    "[mysqld]",
 ];
 
 #[async_trait]
@@ -166,49 +170,57 @@ impl VulnerabilityCheck for SsrfCheck {
     ) -> BurpResult<Vec<Finding>> {
         let mut findings = Vec::new();
 
-        let parsed_url = Url::parse(url)
-            .map_err(|e| crate::shared::error::BurpError::InvalidInput(e.to_string()))?;
+        // Baseline response (original URL, no SSRF payload)
+        let baseline = match client.get(url).send().await {
+            Ok(resp) => resp.text().await.unwrap_or_default(),
+            Err(_) => return Ok(findings),
+        };
+        let baseline_lower = baseline.to_lowercase();
 
         // Test each parameter with SSRF payloads
         for param in params {
             for payload in SSRF_PAYLOADS {
-                let mut test_url = parsed_url.clone();
-                test_url.query_pairs_mut().append_pair(param, payload);
+                let test_url = match crate::core::scanner::checks::base::utils::replace_url_param(url, param, payload) {
+                    Some(u) => u,
+                    None => continue,
+                };
 
                 // Try to detect SSRF by checking if the response contains internal data
-                let response = client.get(test_url.as_str()).send().await;
+                let response = client.get(&test_url).send().await;
 
                 if let Ok(resp) = response {
-                    let headers = resp.headers().clone();
                     let body = resp.text().await.unwrap_or_default();
                     let body_lower = body.to_lowercase();
 
-                    // Check if the response contains indicators of successful SSRF
-                    let is_ssrf_successful = SSRF_SUCCESS_INDICATORS
+                    // Response must differ from baseline
+                    let len_diff = (body.len() as f64 - baseline.len() as f64).abs();
+                    let baseline_threshold = baseline.len() as f64 * 0.2;
+                    let body_significantly_changed = len_diff > baseline_threshold && len_diff > 50.0;
+
+                    // New internal data NOT present in baseline
+                    let new_internal_data = SSRF_SUCCESS_INDICATORS
                         .iter()
-                        .any(|indicator| body_lower.contains(&indicator.to_lowercase()));
+                        .any(|indicator| {
+                            let key = indicator.to_lowercase();
+                            body_lower.contains(&key) && !baseline_lower.contains(&key)
+                        });
 
-                    // Check if the response time is suspiciously long (might indicate internal request)
-                    let _response_time = headers
-                        .get("X-Response-Time")
-                        .or_else(|| headers.get("Server-Timing"))
-                        .and_then(|v| v.to_str().ok())
-                        .map(|s| s.to_string());
+                    // New sensitive file content (root:x:, etc.) — very strong
+                    let has_file_leak = ["root:x:0:0", "daemon:x:1:1", "www-data:x:"].iter()
+                        .any(|f| body_lower.contains(f) && !baseline_lower.contains(f));
 
-                    // Check if the payload appears in the response (reflection)
-                    let is_reflected = body.contains(payload);
+                    // Flag only with strong evidence: the response must expose
+                    // NEW internal content that was not present in the baseline.
+                    // Payload reflection alone is NOT evidence of SSRF.
+                    let should_flag = has_file_leak
+                        || (body_significantly_changed && new_internal_data);
 
-                    // If we get a successful response with internal data, it's likely SSRF
-                    if is_ssrf_successful || is_reflected {
-                        let mut confidence = Confidence::Tentative;
+                    if should_flag {
+                        let mut confidence = Confidence::Firm;
                         let mut severity = Severity::High;
 
-                        // Increase confidence if we see sensitive data
-                        if body_lower.contains("secret")
-                            || body_lower.contains("password")
-                            || body_lower.contains("api_key")
-                            || body_lower.contains("token")
-                        {
+                        // Increase confidence if we see file contents
+                        if has_file_leak {
                             confidence = Confidence::Certain;
                             severity = Severity::Critical;
                         }
@@ -222,7 +234,7 @@ impl VulnerabilityCheck for SsrfCheck {
                                 url.to_string(),
                                 Evidence {
                                     request: format!("GET {}?{}={}", url, param, payload),
-                                    response: "SSRF payload reflected or internal data exposed".to_string(),
+                                    response: "Internal data exposed via SSRF".to_string(),
                                     response_snippet: Some(body.clone()),
                                     payload: Some(payload.to_string()),
                                     highlighting: None,
@@ -260,6 +272,22 @@ impl VulnerabilityCheck for SsrfCheck {
         Ok(findings)
     }
 
+    async fn check_with_target(
+        &self,
+        target: &crate::core::scanner::crawler::ScanTarget,
+        params: &[String],
+        client: &Client,
+    ) -> BurpResult<Vec<Finding>> {
+        let params = if params.is_empty() {
+            url::Url::parse(&target.url)
+                .map(|u| u.query_pairs().map(|(k, _)| k.to_string()).collect())
+                .unwrap_or_default()
+        } else {
+            params.to_vec()
+        };
+        self.check_with_params(&target.url, &params, client).await
+    }
+
     async fn check(&self, url: &str, client: &Client) -> BurpResult<Vec<Finding>> {
         let params = extract_all_params(url, None);
         self.check_with_params(url, &params, client).await
@@ -281,18 +309,17 @@ impl VulnerabilityCheck for SsrfCheck {
         ];
 
         for param in params {
-            let parsed_url = Url::parse(url)
-                .map_err(|e| crate::shared::error::BurpError::InvalidInput(e.to_string()))?;
-
             for (payload_template, desc) in oast_payloads {
                 let token = ooast.generate_subdomain();
                 let oast_url = ooast.build_url(&token, "");
 
                 let payload = payload_template.replace("{OOAST_URL}", &oast_url);
-                let mut test_url = parsed_url.clone();
-                test_url.query_pairs_mut().append_pair(param, &payload);
+                let test_url = match crate::core::scanner::checks::base::utils::replace_url_param(url, param, &payload) {
+                    Some(u) => u,
+                    None => continue,
+                };
 
-                let _ = client.get(test_url.as_str()).send().await;
+                let _ = client.get(&test_url).send().await;
 
                 // Wait for callback
                 let callback = ooast
@@ -344,9 +371,21 @@ impl VulnerabilityCheck for SsrfCheck {
 }
 
 impl SsrfCheck {
-    /// Check for SSRF via HTTP headers
+    /// Check for SSRF via HTTP headers.
+    ///
+    /// Uses baseline comparison: the response with the SSRF header must differ
+    /// significantly from the response without it, AND expose new internal data
+    /// that was not present in the baseline. This prevents false positives from
+    /// pages that merely contain generic words like "secret" or "token".
     async fn check_header_ssrf(&self, url: &str, client: &Client) -> BurpResult<Vec<Finding>> {
         let mut findings = Vec::new();
+
+        // Baseline: response WITHOUT any SSRF header
+        let baseline = match client.get(url).send().await {
+            Ok(resp) => resp.text().await.unwrap_or_default(),
+            Err(_) => return Ok(findings),
+        };
+        let baseline_lower = baseline.to_lowercase();
 
         for header_name in SSRF_HEADERS {
             for payload in SSRF_PAYLOADS {
@@ -362,11 +401,20 @@ impl SsrfCheck {
                     let body = resp.text().await.unwrap_or_default();
                     let body_lower = body.to_lowercase();
 
-                    let is_ssrf_successful = SSRF_SUCCESS_INDICATORS
-                        .iter()
-                        .any(|indicator| body_lower.contains(&indicator.to_lowercase()));
+                    // Must differ meaningfully from baseline
+                    let len_diff = (body.len() as f64 - baseline.len() as f64).abs();
+                    let baseline_threshold = baseline.len() as f64 * 0.2;
+                    let body_significantly_changed = len_diff > baseline_threshold && len_diff > 50.0;
 
-                    if is_ssrf_successful {
+                    // New internal data that was NOT in the baseline
+                    let new_internal_data = SSRF_SUCCESS_INDICATORS
+                        .iter()
+                        .any(|indicator| {
+                            let key = indicator.to_lowercase();
+                            body_lower.contains(&key) && !baseline_lower.contains(&key)
+                        });
+
+                    if body_significantly_changed && new_internal_data {
                         findings.push(
                             Finding::new(
                                 VulnerabilityType::SensitiveDataExposure,
@@ -383,8 +431,8 @@ impl SsrfCheck {
                                 },
                             )
                             .with_description(&format!(
-                                "The header '{}' is vulnerable to SSRF. The server reflects or uses the header value \
-                                 to make internal requests. Payload used: {}",
+                                "The header '{}' is vulnerable to SSRF. Setting it to '{}' caused the response to \
+                                 change significantly and expose internal data not present in the baseline response.",
                                 header_name, payload
                             ))
                             .with_remediation(
@@ -413,6 +461,11 @@ impl SsrfCheck {
     ) -> BurpResult<Vec<Finding>> {
         let mut findings = Vec::new();
 
+        // Baseline timing (original URL, no SSRF payload)
+        let baseline_start = std::time::Instant::now();
+        let _baseline = client.get(url).send().await;
+        let baseline_elapsed = baseline_start.elapsed();
+
         // Use a payload that would cause a significant delay if SSRF is successful
         // (e.g., pointing to a non-routable internal IP that times out)
         let blind_payloads = &[
@@ -424,18 +477,23 @@ impl SsrfCheck {
 
         for param in params {
             for payload in blind_payloads {
-                let parsed_url = Url::parse(url)
-                    .map_err(|e| crate::shared::error::BurpError::InvalidInput(e.to_string()))?;
-                let mut test_url = parsed_url.clone();
-                test_url.query_pairs_mut().append_pair(param, payload);
+                let test_url = match crate::core::scanner::checks::base::utils::replace_url_param(url, param, payload) {
+                    Some(u) => u,
+                    None => continue,
+                };
 
                 let start = std::time::Instant::now();
-                let _response = client.get(test_url.as_str()).send().await;
+                let _response = client.get(&test_url).send().await;
                 let elapsed = start.elapsed();
 
-                // If the request takes significantly longer, it might be making an internal request
-                // that's timing out
-                if elapsed.as_secs() >= 5 {
+                // Flag only if the request is significantly slower than the baseline
+                // (at least 2x slower AND at least 3 seconds slower)
+                let baseline_ms = baseline_elapsed.as_millis() as f64;
+                let elapsed_ms = elapsed.as_millis() as f64;
+                let significantly_slower =
+                    elapsed_ms > baseline_ms * 2.0 + 3000.0 && elapsed_ms >= 5000.0;
+
+                if significantly_slower {
                     findings.push(
                         Finding::new(
                             VulnerabilityType::SensitiveDataExposure,
@@ -445,7 +503,7 @@ impl SsrfCheck {
                             url.to_string(),
                             Evidence {
                                 request: format!("GET {}?{}={}", url, param, payload),
-                                response: format!("Request took {}ms (possible internal request timeout)", elapsed.as_millis()),
+                                response: format!("Request took {}ms vs baseline {}ms (possible internal request timeout)", elapsed.as_millis(), baseline_elapsed.as_millis()),
                                 response_snippet: None,
                                 payload: Some(payload.to_string()),
                                 highlighting: None,
@@ -453,9 +511,9 @@ impl SsrfCheck {
                         )
                         .with_description(&format!(
                             "The parameter '{}' may be vulnerable to blind SSRF. \
-                             A request to '{}' took {}ms, suggesting the server may be making an internal request \
-                             that's timing out.",
-                            param, payload, elapsed.as_millis()
+                             A request to '{}' took {}ms while a normal request took {}ms, \
+                             suggesting the server is making an internal request that's timing out.",
+                            param, payload, elapsed.as_millis(), baseline_elapsed.as_millis()
                         ))
                         .with_remediation(
                             "Monitor for unusually long response times that might indicate SSRF attempts. \

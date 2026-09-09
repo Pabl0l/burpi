@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use reqwest::Client;
+use tracing::debug;
 
 use crate::core::scanner::checks::VulnerabilityCheck;
 use crate::core::scanner::crawler::ScanTarget;
@@ -178,15 +179,11 @@ impl VulnerabilityCheck for SqlInjectionCheck {
 
         for param in params {
             for sqli_payload in SQLI_PAYLOADS {
-                let mut test_url = url::Url::parse(url)
-                    .map_err(|e| crate::shared::error::BurpError::InvalidInput(e.to_string()))?;
-
-                test_url
-                    .query_pairs_mut()
-                    .append_pair(param, sqli_payload.payload);
+                let test_url = crate::core::scanner::checks::base::utils::replace_url_param(url, param, sqli_payload.payload)
+                    .ok_or_else(|| crate::shared::error::BurpError::InvalidInput("Failed to build URL".into()))?;
 
                 let start = std::time::Instant::now();
-                let response = client.get(test_url.as_str()).send().await;
+                let response = client.get(&test_url).send().await;
                 let elapsed = start.elapsed();
 
                 if let Ok(resp) = response {
@@ -325,9 +322,10 @@ impl VulnerabilityCheck for SqlInjectionCheck {
             let false_response = send_with_param(url, param, "' AND 1=2--", client).await;
 
             if let (Some(true_body), Some(false_body)) = (true_response, false_response) {
-                if true_body != false_body && true_body.len() != false_body.len() {
+                if true_body != false_body {
                     let length_diff = (true_body.len() as f64 - false_body.len() as f64).abs();
-                    if length_diff > 10.0 {
+                    // Any measurable difference in body length suggests the DB is processing the condition
+                    if length_diff > 0.0 {
                         findings.push(
                             Finding::new(
                                 VulnerabilityType::SqlInjectionBlind,
@@ -369,7 +367,17 @@ impl VulnerabilityCheck for SqlInjectionCheck {
         _params: &[String],
         client: &Client,
     ) -> BurpResult<Vec<Finding>> {
-        if target.method == "POST" {
+        let is_json = target
+            .content_type
+            .as_ref()
+            .map(|ct| ct.contains("json"))
+            .unwrap_or(false);
+
+        debug!("SQLi check_with_target: method={}, url={}, is_json={}, body={:?}", target.method, target.url, is_json, target.body);
+
+        if target.method == "POST" && is_json {
+            self.check_json_body(target, client).await
+        } else if target.method == "POST" {
             self.check_post_body(target, client).await
         } else {
             let params: Vec<String> = url::Url::parse(&target.url)
@@ -385,6 +393,146 @@ impl VulnerabilityCheck for SqlInjectionCheck {
 }
 
 impl SqlInjectionCheck {
+    /// Test JSON body parameters for SQL injection.
+    async fn check_json_body(
+        &self,
+        target: &ScanTarget,
+        client: &Client,
+    ) -> BurpResult<Vec<Finding>> {
+        let mut findings = Vec::new();
+        let body_str = target.body.as_deref().unwrap_or("{}");
+
+        // Parse JSON
+        let mut json_body: serde_json::Value =
+            serde_json::from_str(body_str).unwrap_or_else(|_| serde_json::json!({}));
+
+        let json_params: Vec<String> = if let serde_json::Value::Object(map) = &json_body {
+            map.keys().cloned().collect()
+        } else {
+            debug!("check_json_body: body '{}' is not a JSON object, returning early", body_str);
+            return Ok(findings);
+        };
+
+        debug!("check_json_body: json_params={:?}, body={}", json_params, body_str);
+
+        if json_params.is_empty() {
+            debug!("check_json_body: no params found, returning early");
+            return Ok(findings);
+        }
+
+        // Get baseline
+        let method = reqwest::Method::from_bytes(target.method.as_bytes())
+            .unwrap_or(reqwest::Method::POST);
+        let baseline_body = match client
+            .request(method.clone(), &target.url)
+            .header("Content-Type", "application/json")
+            .json(&json_body)
+            .send()
+            .await
+        {
+            Ok(resp) => resp.text().await.unwrap_or_default(),
+            Err(_) => String::new(),
+        };
+
+        for param in &json_params {
+            for sqli_payload in SQLI_PAYLOADS.iter() {
+                // Inject payload into JSON param
+                if let Some(map) = json_body.as_object_mut() {
+                    map.insert(
+                        param.clone(),
+                        serde_json::Value::String(sqli_payload.payload.to_string()),
+                    );
+                }
+
+                let start = std::time::Instant::now();
+                let response = client
+                    .request(method.clone(), &target.url)
+                    .header("Content-Type", "application/json")
+                    .json(&json_body)
+                    .send()
+                    .await;
+                let elapsed = start.elapsed();
+
+                if let Ok(resp) = response {
+                    let status = resp.status().as_u16();
+                    let resp_body = resp.text().await.unwrap_or_default();
+                    let body_lower = resp_body.to_lowercase();
+
+                    // Time-based detection
+                    if sqli_payload.is_time_based
+                        && elapsed.as_secs() >= 4
+                        && resp_body != baseline_body
+                    {
+                        findings.push(
+                            Finding::new(
+                                VulnerabilityType::SqlInjectionTime,
+                                Severity::Critical,
+                                Confidence::Firm,
+                                format!("Time-based SQL Injection in JSON parameter '{}'", param),
+                                target.url.clone(),
+                                Evidence {
+                                    request: format!("{} {} (JSON body)", target.method, target.url),
+                                    response: format!("Response time: {}ms", elapsed.as_millis()),
+                                    response_snippet: None,
+                                    payload: Some(sqli_payload.payload.to_string()),
+                                    highlighting: None,
+                                },
+                            )
+                            .with_parameter(param)
+                            .with_description(&format!(
+                                "JSON parameter '{}' is vulnerable to time-based SQL injection.",
+                                param
+                            ))
+                            .with_remediation(
+                                "Use parameterized queries. Never concatenate user input into SQL.",
+                            )
+                            .with_cwe("CWE-89")
+                            .with_cvss(9.8),
+                        );
+                        continue;
+                    }
+
+                    // Error-based detection: look for SQL error signatures
+                    if resp_body != baseline_body && !resp_body.is_empty() {
+                        for sig in SQLI_ERROR_SIGNATURES {
+                            if body_lower.contains(sig) {
+                                findings.push(
+                                    Finding::new(
+                                        VulnerabilityType::SqlInjection,
+                                        Severity::Critical,
+                                        Confidence::Firm,
+                                        format!("SQL Injection in JSON parameter '{}'", param),
+                                        target.url.clone(),
+                                        Evidence {
+                                            request: format!("{} {} (JSON body)", target.method, target.url),
+                                            response: format!("{} {}", status, resp_body.chars().take(200).collect::<String>()),
+                                            response_snippet: Some(resp_body.chars().take(500).collect()),
+                                            payload: Some(sqli_payload.payload.to_string()),
+                                            highlighting: None,
+                                        },
+                                    )
+                                    .with_parameter(param)
+                                    .with_description(&format!(
+                                        "JSON parameter '{}' triggers SQL error: {}",
+                                        param, sig
+                                    ))
+                                    .with_remediation(
+                                        "Use parameterized queries (prepared statements). Never concatenate user input into SQL queries.",
+                                    )
+                                    .with_cwe("CWE-89")
+                                    .with_cvss(9.8),
+                                );
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(findings)
+    }
+
     /// Test POST body parameters for SQL injection.
     async fn check_post_body(
         &self,
@@ -556,10 +704,8 @@ async fn get_baseline(url: &str, client: &Client) -> String {
 }
 
 async fn send_with_param(url: &str, param: &str, payload: &str, client: &Client) -> Option<String> {
-    let mut test_url = url::Url::parse(url).ok()?;
-    test_url.query_pairs_mut().append_pair(param, payload);
-
-    let resp = client.get(test_url.as_str()).send().await.ok()?;
+    let test_url = crate::core::scanner::checks::base::utils::replace_url_param(url, param, payload)?;
+    let resp = client.get(&test_url).send().await.ok()?;
     resp.text().await.ok()
 }
 

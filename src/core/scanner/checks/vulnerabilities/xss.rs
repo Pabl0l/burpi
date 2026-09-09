@@ -253,12 +253,12 @@ impl VulnerabilityCheck for XssCheck {
             let mut reflected_payloads: Vec<(&str, &str, HtmlContext)> = Vec::new();
 
             for (payload, desc) in XSS_PAYLOADS {
-                let mut test_url = url::Url::parse(url)
-                    .map_err(|e| crate::shared::error::BurpError::InvalidInput(e.to_string()))?;
+                let test_url = match crate::core::scanner::checks::base::utils::replace_url_param(url, param, payload) {
+                    Some(u) => u,
+                    None => continue,
+                };
 
-                test_url.query_pairs_mut().append_pair(param, payload);
-
-                let response = client.get(test_url.as_str()).send().await;
+                let response = client.get(&test_url).send().await;
 
                 if let Ok(resp) = response {
                     let status = resp.status().as_u16();
@@ -403,12 +403,12 @@ impl VulnerabilityCheck for XssCheck {
                 // No basic payload reflected, try mutations on a single representative payload
                 let representative = XSS_PAYLOADS[0]; // <script> tag
                 for mutation in generate_mutations(representative.0) {
-                    let mut test_url = url::Url::parse(url).map_err(|e| {
-                        crate::shared::error::BurpError::InvalidInput(e.to_string())
-                    })?;
-                    test_url.query_pairs_mut().append_pair(param, &mutation);
+                    let test_url = match crate::core::scanner::checks::base::utils::replace_url_param(url, param, &mutation) {
+                        Some(u) => u,
+                        None => continue,
+                    };
 
-                    if let Ok(resp) = client.get(test_url.as_str()).send().await {
+                    if let Ok(resp) = client.get(&test_url).send().await {
                         let status = resp.status().as_u16();
                         if !(200..400).contains(&status) {
                             continue;
